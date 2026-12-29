@@ -16,6 +16,41 @@
     ],
     "rewrites": [
       {
+        "source": "/mtg-mcp",
+        "function": {
+          "functionId": "chatgptMcp",
+          "region": "europe-west6"
+        }
+      },
+      {
+        "source": "/mtg-oauth/**",
+        "function": {
+          "functionId": "chatgptMcp",
+          "region": "europe-west6"
+        }
+      },
+      {
+        "source": "/.well-known/oauth-protected-resource",
+        "function": {
+          "functionId": "chatgptMcp",
+          "region": "europe-west6"
+        }
+      },
+      {
+        "source": "/.well-known/oauth-protected-resource/mtg-mcp",
+        "function": {
+          "functionId": "chatgptMcp",
+          "region": "europe-west6"
+        }
+      },
+      {
+        "source": "/.well-known/oauth-authorization-server",
+        "function": {
+          "functionId": "chatgptMcp",
+          "region": "europe-west6"
+        }
+      },
+      {
         "source": "**",
         "destination": "/index.html"
       }

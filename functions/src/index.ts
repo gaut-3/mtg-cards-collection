@@ -3,6 +3,7 @@ import { initializeApp } from 'firebase-admin/app'
 import { getFirestore, FieldValue } from 'firebase-admin/firestore'
 import { onRequest } from 'firebase-functions/v2/https'
 import { HttpsError, onCall } from 'firebase-functions/v2/https'
+import { createMtgMcpHandler, type Store } from './mtgMcp.js'
 
 initializeApp()
 
@@ -214,4 +215,59 @@ export const revokeChatgptToken = onCall(
 
     return { ok: true }
   }
+)
+
+
+
+// The MCP connection adds read-only access without changing the original GPT Action.
+// OAuth grants are hashed and tied to an enabled MTG Access Token record, so
+// revoke/regenerate also immediately invalidates the MCP connection.
+const mcpRecord = (kind: string, hash: string) => db.doc(`chatgptMcpRecords/${kind}_${hash}`)
+
+const mcpStore: Store = {
+  async get(kind, hash) {
+    const snap = await mcpRecord(kind, hash).get()
+    return snap.exists ? snap.data() ?? null : null
+  },
+  async put(kind, hash, data) {
+    await mcpRecord(kind, hash).set({
+      ...data,
+      ...(typeof data.expires === 'number' ? { cleanupAt: new Date(data.expires) } : {}),
+    })
+  },
+  async take(kind, hash, valid) {
+    const ref = mcpRecord(kind, hash)
+    return db.runTransaction(async (tx) => {
+      const snap = await tx.get(ref)
+      const data = snap.data()
+      if (!data || !valid(data)) return null
+      tx.delete(ref)
+      return data
+    })
+  },
+  async parent(hash) {
+    const snap = await db.doc(`chatgptTokens/${hash}`).get()
+    const data = snap.data()
+    if (!data || typeof data.uid !== 'string' || !data.uid || data.uid.includes('/')) return null
+    return { uid: data.uid, enabled: data.enabled === true }
+  },
+  async cards(uid) {
+    const snap = await db.collection(`users/${uid}/cards`).get()
+    return snap.docs.map(doc => ({ id: doc.id, data: doc.data() }))
+  },
+  async decks(uid) {
+    const snap = await db.collection(`users/${uid}/moxfieldDecks`).get()
+    return snap.docs.map(doc => ({ id: doc.id, data: doc.data() }))
+  },
+  async deck(uid, id) {
+    const snap = await db.doc(`users/${uid}/moxfieldDecks/${id}`).get()
+    const data = snap.data()
+    return data ? { id: snap.id, data } : null
+  },
+}
+
+const mcpHandler = createMtgMcpHandler(mcpStore)
+export const chatgptMcp = onRequest(
+  { region: 'europe-west6', timeoutSeconds: 60, memory: '256MiB', maxInstances: 3 },
+  async (req, res) => { await mcpHandler(req, res) }
 )
