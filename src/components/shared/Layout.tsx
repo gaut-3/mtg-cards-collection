@@ -3,10 +3,13 @@ import { Navbar } from './Navbar'
 
 export function Layout() {
   return (
-    <div className="min-h-screen bg-gray-950">
+    <div className="relative flex min-h-screen flex-col overflow-x-hidden text-slate-100 lg:flex-row">
+      <div className="pointer-events-none fixed inset-0 -z-10 bg-[radial-gradient(ellipse_at_15%_0%,rgba(124,58,237,.12),transparent_38%),radial-gradient(ellipse_at_85%_12%,rgba(245,158,11,.055),transparent_28%)]" />
       <Navbar />
-      <main className="max-w-7xl mx-auto px-4 py-6">
-        <Outlet />
+      <main className="min-w-0 flex-1">
+        <div className="mx-auto min-h-screen w-full max-w-[1600px] px-4 py-5 sm:px-6 sm:py-8 xl:px-10">
+          <Outlet />
+        </div>
       </main>
     </div>
   )

@@ -168,38 +168,66 @@ export function useCollection(uid: string | null) {
 
 export function usePriceHistory(uid: string | null) {
   const [snapshots, setSnapshots] = useState<PriceSnapshot[]>([])
+  const [loading, setLoading] = useState(Boolean(uid))
 
   useEffect(() => {
-    if (!uid) return
+    if (!uid) {
+      setSnapshots([])
+      setLoading(false)
+      return
+    }
+
+    let cancelled = false
+    setLoading(true)
     const load = async () => {
-      const q = query(
-        collection(db, 'users', uid, 'snapshots'),
-        orderBy('date', 'asc')
-      )
-      const snap = await getDocs(q)
-      setSnapshots(snap.docs.map((d) => d.data() as PriceSnapshot))
+      try {
+        const q = query(
+          collection(db, 'users', uid, 'snapshots'),
+          orderBy('date', 'asc')
+        )
+        const snap = await getDocs(q)
+        if (!cancelled) setSnapshots(snap.docs.map((d) => d.data() as PriceSnapshot))
+      } catch (error) {
+        console.warn('Could not load price history.', error)
+        if (!cancelled) setSnapshots([])
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
     }
     load()
+    return () => { cancelled = true }
   }, [uid])
 
-  return snapshots
+  return { snapshots, loading }
 }
 
 export function useWishlists(uid: string | null) {
   const [wishlists, setWishlists] = useState<
     Array<{ id: string; name: string; deckText: string; createdAt: string }>
   >([])
+  const [loading, setLoading] = useState(true)
 
   const load = useCallback(async (force = false) => {
     const cached = readCache<Array<{ id: string; name: string; deckText: string; createdAt: string }>>(WISHLISTS_CACHE_KEY)
     if (cached) setWishlists(cached)
-    if (!uid) return
-    if (!force && cached && cacheIsFresh(WISHLISTS_CACHE_KEY)) return
+    if (!uid) {
+      setLoading(false)
+      return
+    }
+    if (!force && cached && cacheIsFresh(WISHLISTS_CACHE_KEY)) {
+      setLoading(false)
+      return
+    }
 
-    const snap = await getDocs(collection(db, 'users', uid, 'wishlists'))
-    const loaded = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }))
-    setWishlists(loaded)
-    writeCache(WISHLISTS_CACHE_KEY, loaded)
+    setLoading(true)
+    try {
+      const snap = await getDocs(collection(db, 'users', uid, 'wishlists'))
+      const loaded = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }))
+      setWishlists(loaded)
+      writeCache(WISHLISTS_CACHE_KEY, loaded)
+    } finally {
+      setLoading(false)
+    }
   }, [uid])
 
   useEffect(() => { load() }, [load])
@@ -249,5 +277,5 @@ export function useWishlists(uid: string | null) {
     [uid]
   )
 
-  return { wishlists, save, update, remove, refresh: () => load(true) }
+  return { wishlists, loading, save, update, remove, refresh: () => load(true) }
 }

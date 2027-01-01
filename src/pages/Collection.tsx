@@ -3,10 +3,11 @@ import { Link } from 'react-router-dom'
 import { RefreshCw, Search, SlidersHorizontal, Upload, X } from 'lucide-react'
 import { useAuthContext } from '../components/shared/AuthContext'
 import { useCollection } from '../hooks/useCollection'
-import { useMoxfieldDecks } from '../hooks/useMoxfieldDecks'
-import { lookupCardsByName } from '../lib/scryfallClient'
+import { useDecks } from '../hooks/useDecks'
+import { CardGridSkeleton, Skeleton } from '../components/shared/LoadingSkeleton'
+import { lookupCardsByName, lookupCardsByPrinting } from '../lib/scryfallClient'
 import type { EnrichedCard, ScryfallCard } from '../types/scryfall'
-import type { MoxfieldDeckCard } from '../types/moxfield'
+import type { SavedDeckCard } from '../types/savedDeck'
 
 const RARITY_ORDER = { common: 0, uncommon: 1, rare: 2, mythic: 3, special: 4, bonus: 5 }
 const COLOR_MAP: Record<string, string> = {
@@ -84,6 +85,12 @@ function excludesColorIdentity(identity: string[], excluded: Set<string>) {
   return [...excluded].some((color) => color !== 'C' && identity.includes(color))
 }
 
+function deckCardMetadataKey(name: string, setCode?: string, collectorNumber?: string) {
+  return setCode && collectorNumber
+    ? `printing:${setCode.toLowerCase()}/${collectorNumber.toLowerCase()}`
+    : `name:${name.toLowerCase()}`
+}
+
 function cardPrice(card: EnrichedCard): number {
   if (card.foil !== 'normal') {
     return parseFloat(card.prices.usd_foil ?? card.prices.usd ?? '0')
@@ -141,7 +148,7 @@ function sortGroups(groups: string[], groupBy: GroupKey): string[] {
 export default function Collection() {
   const { user } = useAuthContext()
   const { cards, loading, loadCollection } = useCollection(user?.uid ?? null)
-  const { decks } = useMoxfieldDecks(user?.uid ?? null)
+  const { decks } = useDecks(user?.uid ?? null)
   const [deckCardMetadata, setDeckCardMetadata] = useState<Map<string, ScryfallCard>>(new Map())
 
   const [search, setSearch] = useState('')
@@ -156,6 +163,7 @@ export default function Collection() {
   const [filterFoil, setFilterFoil] = useState('')
   const [filterFormat, setFilterFormat] = useState('')
   const [filterBinder, setFilterBinder] = useState('')
+  const [filterDeck, setFilterDeck] = useState('')
   const [groupBy, setGroupBy] = useState<GroupKey>('none')
   const [sortKey, setSortKey] = useState<SortKey>('name')
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc')
@@ -163,16 +171,33 @@ export default function Collection() {
   const [selectedCard, setSelectedCard] = useState<EnrichedCard | null>(null)
 
   useEffect(() => {
-    const names = [...new Set(decks.flatMap((deck) => deck.cards.map((card) => card.name)))]
-    if (names.length === 0) {
+    const deckCards = decks.flatMap((deck) => deck.cards)
+    if (deckCards.length === 0) {
       setDeckCardMetadata(new Map())
       return
     }
 
     let cancelled = false
-    lookupCardsByName(names)
-      .then((metadata) => {
-        if (!cancelled) setDeckCardMetadata(metadata)
+    const names = [...new Set(deckCards.map((card) => card.name))]
+    const printings = deckCards.flatMap((card) =>
+      card.setCode && card.collectorNumber
+        ? [{ setCode: card.setCode, collectorNumber: card.collectorNumber }]
+        : []
+    )
+    Promise.all([lookupCardsByPrinting(printings), lookupCardsByName(names)])
+      .then(([printingMetadata, nameMetadata]) => {
+        if (cancelled) return
+        const metadata = new Map<string, ScryfallCard>()
+        for (const card of deckCards) {
+          const exactKey = deckCardMetadataKey(card.name, card.setCode, card.collectorNumber)
+          const exact = card.setCode && card.collectorNumber
+            ? printingMetadata.get(`${card.setCode.toLowerCase()}/${card.collectorNumber.toLowerCase()}`)
+            : undefined
+          const named = nameMetadata.get(card.name.toLowerCase())
+          if (exact ?? named) metadata.set(exactKey, exact ?? named!)
+          if (named) metadata.set(deckCardMetadataKey(card.name), named)
+        }
+        setDeckCardMetadata(metadata)
       })
       .catch((error) => console.warn('Could not load metadata for deck cards.', error))
 
@@ -188,15 +213,12 @@ export default function Collection() {
   )
 
   const binders = useMemo(
-    () => [...new Set([
-      ...cards.map((card) => card.binderName).filter(Boolean),
-      ...decks.map((deck) => `Deck: ${deck.name}`),
-    ])].sort(),
-    [cards, decks]
+    () => [...new Set(cards.map((card) => card.binderName).filter(Boolean))].sort(),
+    [cards]
   )
 
   const filtered = useMemo(() => {
-    let result = cards
+    let result = filterDeck ? [] : cards
 
     if (search) {
       const q = search.toLowerCase()
@@ -249,17 +271,21 @@ export default function Collection() {
     })
 
     return result
-  }, [cards, search, filterColors, filterExactColors, excludedColors, filterRarity, filterSets, filterType,
+  }, [cards, search, filterDeck, filterColors, filterExactColors, excludedColors, filterRarity, filterSets, filterType,
       filterCmcMin, filterCmcMax, filterFoil, filterFormat, filterBinder,
       sortKey, sortDir])
 
-  const filteredDecks = useMemo(() => decks.map((deck) => {
+  const filteredDecks = useMemo(() => decks
+    .filter((deck) => !filterDeck || deck.id === filterDeck)
+    .map((deck) => {
     const query = search.trim().toLowerCase()
+    const deckNameMatches = Boolean(query) && deck.name.toLowerCase().includes(query)
     const deckCards = deck.cards
       .map((card, index) => ({
         card,
         index,
-        metadata: deckCardMetadata.get(card.name.toLowerCase()),
+        metadata: deckCardMetadata.get(deckCardMetadataKey(card.name, card.setCode, card.collectorNumber))
+          ?? deckCardMetadata.get(deckCardMetadataKey(card.name)),
       }))
       .filter(({ card, metadata }) => {
         const searchMatches = [
@@ -267,7 +293,7 @@ export default function Collection() {
           metadata?.type_line ?? '',
           metadata?.oracle_text ?? metadata?.card_faces?.[0]?.oracle_text ?? '',
         ].some((value) => value.toLowerCase().includes(query))
-        if (query && !searchMatches) return false
+        if (query && !deckNameMatches && !searchMatches) return false
         const colorIdentity = metadata?.color_identity ?? []
         if (!matchesColorIdentity(colorIdentity, filterColors, false)) return false
         if (!matchesColorIdentity(colorIdentity, filterExactColors, true)) return false
@@ -308,7 +334,7 @@ export default function Collection() {
 
     return { ...deck, cards: deckCards, groupedCards }
   }), [
-    decks, deckCardMetadata, search, filterColors, filterExactColors, excludedColors, filterRarity, filterSets,
+    decks, deckCardMetadata, search, filterDeck, filterColors, filterExactColors, excludedColors, filterRarity, filterSets,
     filterType, filterCmcMin, filterCmcMax, filterFoil, filterFormat,
     filterBinder, sortKey, sortDir, groupBy,
   ])
@@ -316,7 +342,7 @@ export default function Collection() {
   const combinedGroups = useMemo(() => {
     type GridEntry =
       | { key: string; source: 'collection'; card: EnrichedCard }
-      | { key: string; source: 'deck'; card: MoxfieldDeckCard; metadata?: ScryfallCard; deckName: string }
+      | { key: string; source: 'deck'; card: SavedDeckCard; metadata?: ScryfallCard; deckName: string }
 
     const entries: GridEntry[] = [
       ...filtered.map((card) => ({
@@ -375,14 +401,49 @@ export default function Collection() {
   const deckCardCount = filteredDecks.reduce((sum, deck) => sum + deck.cards.length, 0)
   const displayedCardCount = filtered.length + deckCardCount
 
-  const activeFilterCount = [
-    filterRarity, filterType, filterFoil, filterFormat, filterBinder,
-  ].filter(Boolean).length +
-    (filterColors.size > 0 ? 1 : 0) +
-    (filterExactColors.size > 0 ? 1 : 0) +
-    (excludedColors.size > 0 ? 1 : 0) +
-    (filterSets.size > 0 ? 1 : 0) +
-    (filterCmcMin !== '' || filterCmcMax !== '' ? 1 : 0)
+  const activeFilterChips = [
+    ...[...filterColors].map((value) => ({
+      key: `contains-${value}`,
+      label: `Contains ${COLOR_FILTER_OPTIONS.find((color) => color.value === value)?.label ?? value}`,
+      onRemove: () => setFilterColors((previous) => new Set([...previous].filter((color) => color !== value))),
+    })),
+    ...[...filterExactColors].map((value) => ({
+      key: `exact-${value}`,
+      label: `Exact · ${COLOR_FILTER_OPTIONS.find((color) => color.value === value)?.label ?? value}`,
+      onRemove: () => setFilterExactColors((previous) => new Set([...previous].filter((color) => color !== value))),
+    })),
+    ...[...excludedColors].map((value) => ({
+      key: `exclude-${value}`,
+      label: `Exclude ${COLOR_FILTER_OPTIONS.find((color) => color.value === value)?.label ?? value}`,
+      onRemove: () => setExcludedColors((previous) => new Set([...previous].filter((color) => color !== value))),
+    })),
+    ...(filterRarity ? [{ key: 'rarity', label: `Rarity · ${filterRarity}`, onRemove: () => setFilterRarity('') }] : []),
+    ...[...filterSets].map((set) => ({
+      key: `set-${set}`,
+      label: `Set · ${set}`,
+      onRemove: () => setFilterSets((previous) => new Set([...previous].filter((name) => name !== set))),
+    })),
+    ...(filterType ? [{ key: 'type', label: `Type · ${filterType}`, onRemove: () => setFilterType('') }] : []),
+    ...(filterCmcMin !== '' ? [{ key: 'cmc-min', label: `CMC ≥ ${filterCmcMin}`, onRemove: () => setFilterCmcMin('') }] : []),
+    ...(filterCmcMax !== '' ? [{ key: 'cmc-max', label: `CMC ≤ ${filterCmcMax}`, onRemove: () => setFilterCmcMax('') }] : []),
+    ...(filterFoil ? [{
+      key: 'finish',
+      label: `Finish · ${FOIL_OPTIONS.find((option) => option.value === filterFoil)?.label ?? filterFoil}`,
+      onRemove: () => setFilterFoil(''),
+    }] : []),
+    ...(filterFormat ? [{
+      key: 'format',
+      label: `Format · ${FORMATS.find((format) => format.key === filterFormat)?.label ?? filterFormat}`,
+      onRemove: () => setFilterFormat(''),
+    }] : []),
+    ...(filterBinder ? [{ key: 'binder', label: `Binder · ${filterBinder}`, onRemove: () => setFilterBinder('') }] : []),
+    ...(filterDeck ? [{
+      key: 'deck',
+      label: `Deck · ${decks.find((deck) => deck.id === filterDeck)?.name ?? 'Selected deck'}`,
+      onRemove: () => setFilterDeck(''),
+    }] : []),
+  ]
+  const activeFilterCount = activeFilterChips.length
 
   const clearAll = () => {
     setSearch('')
@@ -397,12 +458,18 @@ export default function Collection() {
     setFilterFoil('')
     setFilterFormat('')
     setFilterBinder('')
+    setFilterDeck('')
   }
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-64">
-        <div className="w-8 h-8 border-2 border-violet-500 border-t-transparent rounded-full animate-spin" />
+      <div className="space-y-6">
+        <div className="rounded-3xl border border-white/[.07] bg-white/[.025] p-6 sm:p-8">
+          <Skeleton className="h-3 w-24 rounded-full" />
+          <Skeleton className="mt-4 h-9 w-56 max-w-full rounded-lg" />
+          <Skeleton className="mt-3 h-4 w-80 max-w-full rounded-full" />
+        </div>
+        <CardGridSkeleton count={12} />
       </div>
     )
   }
@@ -430,51 +497,59 @@ export default function Collection() {
   const selectClass = "bg-gray-800 border border-gray-700 rounded-lg px-3 py-1.5 text-sm text-white focus:outline-none focus:border-violet-500"
 
   return (
-    <div>
+    <div className="space-y-5">
       {/* Header */}
-      <div className="flex items-center justify-between mb-4">
-        <div>
-          <h1 className="text-2xl font-bold text-white">Collection</h1>
-          <p className="text-gray-500 text-sm">
-            {filtered.length} owned · {deckCardCount} deck cards · ${totalUsd.toFixed(2)} owned value
-          </p>
-        </div>
-        <div className="flex gap-2">
-          <button
-            onClick={() => loadCollection(true)}
-            disabled={loading}
-            className="flex items-center gap-2 bg-gray-800 hover:bg-gray-700 disabled:opacity-50 text-gray-300 px-3 py-2 rounded-lg text-sm transition"
-          >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-            Refresh
-          </button>
-          <Link
-            to="/upload"
-            className="flex items-center gap-2 bg-gray-800 hover:bg-gray-700 text-gray-300 px-3 py-2 rounded-lg text-sm transition"
-          >
-            <Upload className="w-4 h-4" />
-            Re-import
-          </Link>
+      <div className="relative isolate overflow-hidden rounded-3xl border border-white/[.07] bg-gradient-to-br from-[#151321] via-[#11121a] to-[#10141a] p-5 sm:p-7">
+        <div className="pointer-events-none absolute -right-12 -top-28 -z-10 h-64 w-64 rounded-full bg-violet-500/15 blur-3xl" />
+        <div className="flex flex-col justify-between gap-5 sm:flex-row sm:items-end">
+          <div>
+            <p className="mb-2 text-[10px] font-semibold uppercase tracking-[.2em] text-violet-200/70">Your library</p>
+            <h1 className="text-3xl font-semibold tracking-tight text-white sm:text-4xl">Collection</h1>
+            <p className="mt-2 text-sm text-slate-400">
+              <span className="font-medium text-slate-200">{filtered.length}</span> owned
+              <span className="mx-2 text-slate-600">/</span>
+              <span className="font-medium text-amber-200">{deckCardCount}</span> deck cards
+              <span className="mx-2 text-slate-600">/</span>
+              <span className="font-medium text-emerald-300">${totalUsd.toFixed(2)}</span> owned value
+            </p>
+          </div>
+          <div className="flex gap-2">
+            <button
+              onClick={() => loadCollection(true)}
+              disabled={loading}
+              className="flex items-center gap-2 rounded-xl border border-white/10 bg-white/[.045] px-3.5 py-2.5 text-sm font-medium text-slate-300 transition hover:border-white/20 hover:bg-white/[.08] disabled:opacity-50"
+            >
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+              Refresh
+            </button>
+            <Link
+              to="/upload"
+              className="flex items-center gap-2 rounded-xl bg-violet-500 px-4 py-2.5 text-sm font-semibold text-white shadow-lg shadow-violet-950/30 transition hover:bg-violet-400"
+            >
+              <Upload className="w-4 h-4" />
+              Import cards
+            </Link>
+          </div>
         </div>
       </div>
 
       {/* Search + filter bar */}
-      <div className="flex gap-2 mb-4">
+      <div className="flex gap-2 rounded-2xl border border-white/[.07] bg-white/[.025] p-2">
         <div className="flex-1 relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
+          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search cards…"
-            className="w-full bg-gray-900 border border-gray-800 rounded-lg pl-9 pr-4 py-2 text-white text-sm placeholder-gray-500 focus:outline-none focus:border-violet-500 transition"
+            placeholder="Search names, types, or rules text…"
+            className="w-full rounded-xl border border-transparent bg-transparent py-2.5 pl-10 pr-4 text-sm text-white placeholder-slate-600 transition focus:border-violet-300/15 focus:bg-white/[.035] focus:outline-none"
           />
         </div>
         <button
           onClick={() => setShowFilters((v) => !v)}
           className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm transition ${
             showFilters
-              ? 'bg-violet-600/20 text-violet-300 border border-violet-600/40'
-              : 'bg-gray-900 border border-gray-800 text-gray-400 hover:text-white'
+              ? 'bg-violet-400/10 text-violet-200 ring-1 ring-inset ring-violet-300/20'
+              : 'text-slate-400 hover:bg-white/[.06] hover:text-white'
           }`}
         >
           <SlidersHorizontal className="w-4 h-4" />
@@ -488,7 +563,7 @@ export default function Collection() {
       </div>
 
       {showFilters && (
-        <div className="flex flex-wrap gap-4 mb-4 p-4 bg-gray-900 border border-gray-800 rounded-xl">
+        <div className="flex flex-wrap gap-5 rounded-2xl border border-white/[.07] bg-[#101118]/90 p-4 shadow-xl shadow-black/10 backdrop-blur-sm sm:p-5">
 
           {/* Contains all selected colors */}
           <div className="min-w-56">
@@ -667,12 +742,32 @@ export default function Collection() {
           {binders.length > 1 && (
             <div>
               <label className="block text-xs text-gray-500 mb-1">Binder</label>
-              <select value={filterBinder} onChange={(e) => setFilterBinder(e.target.value)} className={selectClass}>
+              <select value={filterBinder} onChange={(e) => {
+                setFilterBinder(e.target.value)
+                setFilterDeck('')
+              }} className={selectClass}>
                 <option value="">All</option>
                 {binders.map((b) => (
                   <option key={b} value={b}>{b}</option>
                 ))}
               </select>
+            </div>
+          )}
+
+          {/* Saved deck */}
+          {decks.length > 0 && (
+            <div>
+              <label className="block text-xs text-gray-500 mb-1">Deck</label>
+              <select value={filterDeck} onChange={(e) => {
+                setFilterDeck(e.target.value)
+                setFilterBinder('')
+              }} className={selectClass}>
+                <option value="">All decks</option>
+                {decks.map((deck) => (
+                  <option key={deck.id} value={deck.id}>{deck.name}</option>
+                ))}
+              </select>
+              <p className="mt-1 text-gray-600 text-xs">Show cards from one saved deck.</p>
             </div>
           )}
 
@@ -746,20 +841,35 @@ export default function Collection() {
             </div>
           </div>
 
-          {/* Clear all */}
-          {activeFilterCount > 0 && (
+        </div>
+      )}
+
+      {activeFilterChips.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2" aria-label="Active filters">
+          <span className="mr-1 text-[10px] font-semibold uppercase tracking-[.14em] text-slate-500">Active filters</span>
+          {activeFilterChips.map((chip) => (
             <button
-              onClick={clearAll}
-              className="flex items-center gap-1 text-xs text-gray-500 hover:text-white mt-5 transition"
+              key={chip.key}
+              onClick={chip.onRemove}
+              aria-label={`Remove filter: ${chip.label}`}
+              title={`Remove ${chip.label}`}
+              className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-violet-300/15 bg-violet-300/[.07] px-2.5 py-1 text-xs text-violet-100 transition hover:border-violet-200/30 hover:bg-violet-300/[.13]"
             >
-              <X className="w-3 h-3" /> Clear all
+              <span className="truncate">{chip.label}</span>
+              <X className="h-3 w-3 shrink-0 text-violet-300/70" />
             </button>
-          )}
+          ))}
+          <button
+            onClick={clearAll}
+            className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium text-slate-400 transition hover:bg-white/[.06] hover:text-white"
+          >
+            <X className="h-3 w-3" /> Clear all
+          </button>
         </div>
       )}
 
       <div className="flex justify-end mb-3">
-        <span className="inline-flex items-center gap-1.5 text-xs text-amber-300">
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-200/10 bg-amber-200/[.04] px-2.5 py-1 text-[10px] font-medium uppercase tracking-wide text-amber-200">
           <span className="w-3 h-3 rounded border-2 border-amber-400" /> Deck card
         </span>
       </div>
@@ -811,7 +921,7 @@ function CardTile({ card, onClick }: { card: EnrichedCard; onClick: () => void }
   return (
     <div
       onClick={onClick}
-      className="group cursor-pointer rounded-xl overflow-hidden bg-gray-900 border border-gray-800 hover:border-violet-600/50 transition shadow hover:shadow-violet-900/30"
+      className="group cursor-pointer overflow-hidden rounded-2xl border border-white/[.08] bg-[#11121a] shadow-lg shadow-black/10 transition duration-300 hover:-translate-y-1 hover:border-violet-300/30 hover:shadow-xl hover:shadow-violet-950/25"
     >
       {img ? (
         <img
@@ -821,18 +931,18 @@ function CardTile({ card, onClick }: { card: EnrichedCard; onClick: () => void }
           className="w-full object-cover aspect-[5/7] group-hover:scale-105 transition duration-300"
         />
       ) : (
-        <div className="w-full aspect-[5/7] bg-gray-800 flex items-center justify-center text-gray-600 text-xs p-2 text-center">
+          <div className="flex aspect-[5/7] w-full items-center justify-center bg-white/[.035] p-2 text-center text-xs text-slate-600">
           {card.name}
         </div>
       )}
-      <div className="px-2 py-1.5">
-        <p className={`text-xs font-medium truncate ${RARITY_COLORS[card.rarity] ?? 'text-gray-300'}`}>
-          {card.rarity.charAt(0).toUpperCase() + card.rarity.slice(1)}
+      <div className="p-2.5">
+        <p className={`mb-1 text-[9px] font-bold uppercase tracking-[.14em] truncate ${RARITY_COLORS[card.rarity] ?? 'text-gray-300'}`}>
+          {card.rarity}
         </p>
-        <p className="text-white text-xs font-semibold truncate">{card.name}</p>
-        <div className="flex items-center justify-between mt-0.5">
-          <span className="text-gray-400 text-xs">×{card.quantity}</span>
-          <span className="text-green-400 text-xs">${price.toFixed(2)}</span>
+        <p className="truncate text-xs font-semibold text-slate-100">{card.name}</p>
+        <div className="mt-2 flex items-center justify-between border-t border-white/[.06] pt-2">
+          <span className="text-xs text-slate-500">Owned ×{card.quantity}</span>
+          <span className="text-xs font-semibold text-emerald-300">${price.toFixed(2)}</span>
         </div>
       </div>
     </div>
@@ -840,7 +950,7 @@ function CardTile({ card, onClick }: { card: EnrichedCard; onClick: () => void }
 }
 
 function DeckCardTile({ card, metadata, deckName }: {
-  card: MoxfieldDeckCard
+  card: SavedDeckCard
   metadata?: ScryfallCard
   deckName: string
 }) {
@@ -848,7 +958,7 @@ function DeckCardTile({ card, metadata, deckName }: {
   const scryfallId = card.scryfallId ?? metadata?.id
 
   return (
-    <div className="group rounded-xl overflow-hidden bg-gray-900 border-2 border-amber-500/70 shadow shadow-amber-950/30">
+    <div className="group overflow-hidden rounded-2xl border-2 border-amber-400/60 bg-[#11121a] shadow-lg shadow-amber-950/20 transition duration-300 hover:-translate-y-1 hover:border-amber-300/80">
       {scryfallId && imageUri ? (
         <a href={`https://scryfall.com/card/${scryfallId}`} target="_blank" rel="noopener noreferrer">
           <img
@@ -859,16 +969,16 @@ function DeckCardTile({ card, metadata, deckName }: {
           />
         </a>
       ) : (
-        <div className="w-full aspect-[5/7] bg-gray-800 flex items-center justify-center text-gray-500 text-xs p-2 text-center">
+        <div className="flex aspect-[5/7] w-full items-center justify-center bg-white/[.035] p-2 text-center text-xs text-slate-500">
           {card.name}
         </div>
       )}
-      <div className="px-2 py-1.5">
-        <span className="inline-flex rounded bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-amber-300">
+      <div className="p-2.5">
+        <span className="inline-flex max-w-full truncate rounded-md bg-amber-400/10 px-1.5 py-1 text-[9px] font-bold uppercase tracking-wide text-amber-200" title={`Deck · ${deckName}`}>
           Deck · {deckName}
         </span>
-        <p className="mt-1 text-white text-xs font-semibold truncate" title={card.name}>{card.name}</p>
-        <div className="flex items-center justify-between mt-0.5">
+        <p className="mt-1.5 truncate text-xs font-semibold text-slate-100" title={card.name}>{card.name}</p>
+        <div className="mt-2 flex items-center justify-between border-t border-white/[.06] pt-2">
           {card.board === 'commander' && <span className="text-violet-300 text-[10px]">Commander</span>}
           <span className="ml-auto text-gray-400 text-xs">×{card.quantity}</span>
         </div>
@@ -886,16 +996,16 @@ function CardModal({ card, onClose }: { card: EnrichedCard; onClose: () => void 
       onClick={onClose}
     >
       <div
-        className="bg-gray-900 border border-gray-700 rounded-2xl max-w-2xl w-full shadow-2xl flex flex-col sm:flex-row overflow-hidden"
+        className="relative flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#11121a] shadow-2xl sm:flex-row"
         onClick={(e) => e.stopPropagation()}
       >
         {card.imageUris?.normal && (
-          <div className="sm:w-64 shrink-0 bg-gray-950 flex items-center justify-center p-2">
-            <img src={card.imageUris.normal} alt={card.name} className="w-full h-full object-contain rounded-xl" />
+          <div className="flex shrink-0 items-center justify-center bg-black/20 p-2 sm:w-64">
+            <img src={card.imageUris.normal} alt={card.name} className="max-h-[34dvh] w-auto max-w-full rounded-xl object-contain sm:max-h-none sm:w-full" />
           </div>
         )}
 
-        <div className="p-5 flex flex-col gap-3 flex-1 overflow-y-auto">
+        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4 sm:p-5">
           <div>
             <h2 className="text-white font-bold text-lg leading-tight">{card.name}</h2>
             <p className="text-gray-400 text-sm">{card.typeLine}</p>

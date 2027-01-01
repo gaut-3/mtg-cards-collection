@@ -5,6 +5,7 @@ import {
 } from 'lucide-react'
 import { useAuthContext } from '../components/shared/AuthContext'
 import { useCollection, useWishlists } from '../hooks/useCollection'
+import { CardGridSkeleton, Skeleton } from '../components/shared/LoadingSkeleton'
 import { parseDeckList, buildDeckDiff, enrichWithPrintings } from '../lib/deckMatcher'
 import { getEurToChf } from '../lib/scryfallClient'
 import type { DeckDiffResult, DeckDiffMissingEntry, ScryfallPrinting } from '../types/deck'
@@ -92,10 +93,10 @@ function SetRow({
   return (
     <button
       onClick={onSelect}
-      className={`w-full flex items-center gap-2 px-3 py-2 rounded-lg text-left transition ${
+      className={`w-full flex items-center gap-2 rounded-xl border px-3 py-2 text-left transition ${
         selected
-          ? 'bg-violet-600/20 border border-violet-600/40'
-          : 'hover:bg-gray-800 border border-transparent'
+          ? 'border-violet-300/20 bg-violet-300/[.08]'
+          : 'border-transparent hover:bg-white/[.04]'
       }`}
     >
       {/* checkmark */}
@@ -181,11 +182,11 @@ function MissingCardPanel({
   const hiddenCount = printings.length - COLLAPSED_SETS
 
   return (
-    <div className="bg-gray-900 border border-gray-800 rounded-xl overflow-hidden">
+    <div className="overflow-hidden rounded-2xl border border-white/[.08] bg-white/[.035]">
       {/* Collapsed header — always visible */}
       <button
         onClick={onToggle}
-        className="w-full flex items-center gap-3 px-4 py-3 hover:bg-gray-800/50 transition text-left"
+        className="flex w-full items-center gap-3 px-4 py-3 text-left transition hover:bg-white/[.04]"
       >
         <ChevronRight
           className={`w-4 h-4 text-gray-500 shrink-0 transition-transform duration-200 ${isExpanded ? 'rotate-90' : ''}`}
@@ -196,7 +197,7 @@ function MissingCardPanel({
 
       {/* Expanded detail */}
       {isExpanded && (
-        <div className="border-t border-gray-800 flex flex-col sm:flex-row">
+        <div className="flex flex-col border-t border-white/[.07] sm:flex-row">
           {/* Card image */}
           <div className="sm:w-40 shrink-0 bg-gray-950 flex items-start justify-center p-3">
             {displayImage ? (
@@ -391,7 +392,7 @@ function WishlistImageGrid({
   }>
 }) {
   return (
-    <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-3">
+    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
       {cards.map((card, i) => {
         const tile = card.imageUriNormal ? (
           <img
@@ -476,7 +477,7 @@ function packCopyText(packs: PackedWishlistCard[]) {
 export default function Wishlist() {
   const { user } = useAuthContext()
   const { cards } = useCollection(user?.uid ?? null)
-  const { wishlists, save, update, remove, refresh } = useWishlists(user?.uid ?? null)
+  const { wishlists, loading: wishlistsLoading, save, update, remove, refresh } = useWishlists(user?.uid ?? null)
 
   const [showNew, setShowNew] = useState(false)
   const [name, setName] = useState('')
@@ -699,45 +700,52 @@ export default function Wishlist() {
   )
 
   return (
-    <div className="max-w-3xl">
+    <div className="max-w-5xl space-y-5">
       {/* Page header */}
-      <div className="flex items-center justify-between mb-6">
-        <div className="flex items-center gap-3">
-          <BookMarked className="w-6 h-6 text-violet-400" />
-          <div>
-            <h1 className="text-2xl font-bold text-white">Wishlists</h1>
-            <p className="text-gray-400 text-sm">
-              Save target decklists and track what you still need to buy.
-            </p>
+      <div className="relative isolate overflow-hidden rounded-3xl border border-white/[.07] bg-gradient-to-br from-[#151321] via-[#11121a] to-[#10141a] p-5 sm:p-7">
+        <div className="pointer-events-none absolute -right-12 -top-24 -z-10 h-64 w-64 rounded-full bg-violet-500/15 blur-3xl" />
+        <div className="flex flex-col justify-between gap-5 sm:flex-row sm:items-end">
+          <div className="flex min-w-0 items-start gap-3">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-violet-400/10 text-violet-200 ring-1 ring-inset ring-violet-200/10">
+              <BookMarked className="h-5 w-5" />
+            </span>
+            <div>
+              <p className="mb-1 text-[10px] font-semibold uppercase tracking-[.18em] text-violet-200/70">Deck studio</p>
+              <h1 className="text-3xl font-semibold tracking-tight text-white">Wishlists</h1>
+              <p className="mt-2 text-sm text-slate-400">
+                Save target decklists and track what you still need to buy.
+              </p>
+            </div>
+          </div>
+          <div className="flex w-full gap-2 sm:w-auto">
+            <button
+              onClick={refresh}
+              disabled={wishlistsLoading}
+              className="flex flex-1 items-center justify-center gap-2 rounded-xl border border-white/10 bg-white/[.045] px-3.5 py-2.5 text-sm font-medium text-slate-300 transition hover:bg-white/[.08] disabled:opacity-50 sm:flex-none"
+            >
+              <RefreshCw className={`h-4 w-4 ${wishlistsLoading ? 'animate-spin' : ''}`} /> Refresh
+            </button>
+            <button
+              onClick={() => setShowNew((v) => !v)}
+              className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-violet-500 px-4 py-2.5 text-sm font-semibold text-white shadow-lg shadow-violet-950/30 transition hover:bg-violet-400 sm:flex-none"
+            >
+              <Plus className="h-4 w-4" /> New wishlist
+            </button>
           </div>
         </div>
-        <button
-          onClick={() => setShowNew((v) => !v)}
-          className="flex items-center gap-2 bg-violet-600 hover:bg-violet-500 text-white px-4 py-2 rounded-lg text-sm font-medium transition"
-        >
-          <Plus className="w-4 h-4" />
-          New
-        </button>
-        <button
-          onClick={refresh}
-          className="flex items-center gap-2 bg-gray-800 hover:bg-gray-700 text-gray-300 px-3 py-2 rounded-lg text-sm transition"
-        >
-          <RefreshCw className="w-4 h-4" />
-          Refresh
-        </button>
       </div>
 
       {wishlists.length > 0 && (
         <div className="flex flex-wrap items-center gap-2 mb-6">
-          <div className="flex gap-1 bg-gray-900 border border-gray-800 rounded-lg p-1">
+          <div className="flex gap-1 rounded-xl border border-white/[.07] bg-white/[.035] p-1">
             {(['lists', 'images', 'packs'] as const).map((mode) => (
               <button
                 key={mode}
                 onClick={() => setPageView(mode)}
                 className={`px-3 py-1.5 rounded-md text-sm font-medium transition ${
                   pageView === mode
-                    ? 'bg-violet-600 text-white'
-                    : 'text-gray-500 hover:text-white'
+                    ? 'bg-violet-400/15 text-violet-100'
+                    : 'text-slate-500 hover:text-white'
                 }`}
               >
                 {mode === 'lists' ? 'Lists' : mode === 'images' ? 'All Images' : 'Packs'}
@@ -746,15 +754,15 @@ export default function Wishlist() {
           </div>
 
           {pageView === 'images' && (
-            <div className="flex gap-1 bg-gray-900 border border-gray-800 rounded-lg p-1">
+            <div className="flex gap-1 rounded-xl border border-white/[.07] bg-white/[.035] p-1">
               {(['missing', 'owned', 'all'] as const).map((scope) => (
                 <button
                   key={scope}
                   onClick={() => setImageScope(scope)}
                   className={`px-3 py-1.5 rounded-md text-sm font-medium capitalize transition ${
                     imageScope === scope
-                      ? 'bg-violet-600/20 text-violet-300 border border-violet-600/40'
-                      : 'text-gray-500 hover:text-white border border-transparent'
+                      ? 'bg-violet-400/10 text-violet-100 ring-1 ring-inset ring-violet-300/20'
+                      : 'text-slate-500 hover:text-white'
                   }`}
                 >
                   {scope}
@@ -767,7 +775,7 @@ export default function Wishlist() {
 
       {/* New wishlist form */}
       {showNew && (
-        <div className="bg-gray-900 border border-gray-800 rounded-xl p-5 mb-6">
+        <div className="rounded-2xl border border-white/[.07] bg-white/[.035] p-4 sm:p-5">
           <h2 className="text-white font-medium mb-4">New Wishlist</h2>
           <div className="space-y-3">
             <input
@@ -806,8 +814,19 @@ export default function Wishlist() {
       )}
 
       {/* Empty state */}
-      {wishlists.length === 0 && !showNew && (
-        <div className="text-center py-16 text-gray-600">
+      {wishlistsLoading && wishlists.length === 0 && !showNew && (
+        <div className="space-y-3" aria-label="Loading wishlists">
+          {Array.from({ length: 3 }, (_, i) => (
+            <div key={i} className="rounded-2xl border border-white/[.07] bg-white/[.025] p-4">
+              <Skeleton className="h-4 w-48 max-w-full" />
+              <Skeleton className="mt-3 h-3 w-28" />
+            </div>
+          ))}
+        </div>
+      )}
+
+      {wishlists.length === 0 && !wishlistsLoading && !showNew && (
+        <div className="rounded-2xl border border-white/[.07] bg-white/[.025] py-16 text-center text-slate-500">
           <BookMarked className="w-10 h-10 mx-auto mb-3 opacity-30" />
           <p className="text-sm">No wishlists yet. Create one to track cards you want.</p>
         </div>
@@ -845,9 +864,7 @@ export default function Wishlist() {
                 </div>
 
                 {!diff ? (
-                  <div className="h-32 rounded-xl border border-gray-800 bg-gray-900 flex items-center justify-center text-gray-500 text-sm">
-                    Preparing images…
-                  </div>
+                  <CardGridSkeleton count={6} />
                 ) : imageCards.length > 0 ? (
                   <WishlistImageGrid cards={imageCards} />
                 ) : (
@@ -861,7 +878,7 @@ export default function Wishlist() {
 
       {pageView === 'packs' && wishlists.length > 0 && (
         <div className="space-y-4">
-          <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
+          <div className="rounded-2xl border border-white/[.07] bg-white/[.035] p-4 sm:p-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h2 className="text-white font-semibold">Cheapest Printing Packs</h2>
@@ -903,7 +920,7 @@ export default function Wishlist() {
               : null
 
             return (
-              <div key={pack.key} className="bg-gray-900 border border-gray-800 rounded-xl p-4">
+              <div key={pack.key} className="rounded-2xl border border-white/[.07] bg-white/[.035] p-4">
                 <div className="flex items-start gap-3">
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2 flex-wrap mb-1">
@@ -952,7 +969,7 @@ export default function Wishlist() {
           const currentViewMode = viewMode[wl.id] ?? 'details'
 
           return (
-            <div key={wl.id} className="bg-gray-900 border border-gray-800 rounded-xl overflow-hidden">
+            <div key={wl.id} className="overflow-hidden rounded-2xl border border-white/[.07] bg-white/[.035]">
               {/* Wishlist header — edit mode */}
               {editingId === wl.id ? (
                 <div className="p-4 space-y-3">
@@ -988,7 +1005,7 @@ export default function Wishlist() {
                 </div>
               ) : (
                 /* Wishlist header — view mode */
-                <div className="flex items-center gap-3 p-4">
+                <div className="flex flex-wrap items-center gap-3 p-4">
                   <div className="flex-1 min-w-0">
                     <p className="text-white font-medium">{wl.name}</p>
                     <p className="text-gray-500 text-xs">
@@ -997,7 +1014,7 @@ export default function Wishlist() {
                   </div>
 
                   {diff && (
-                    <div className="flex items-center gap-3 shrink-0 text-xs">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs sm:shrink-0">
                       <span className="text-green-400">{diff.owned.length} owned</span>
                       <span className="text-red-400">{diff.missing.length} missing</span>
                       {diff.totalMissingUsd > 0 && (
@@ -1037,7 +1054,7 @@ export default function Wishlist() {
 
               {/* Expanded content */}
               {isExpanded && (
-                <div className="border-t border-gray-800 p-4">
+                <div className="border-t border-white/[.07] p-4">
                   {isAnalyzing && (
                     <div className="flex items-center gap-2 text-gray-400 text-sm py-4 justify-center">
                       <Loader2 className="w-4 h-4 animate-spin text-violet-400" />
@@ -1079,7 +1096,7 @@ export default function Wishlist() {
                           </button>
                         ))}
 
-                        <div className="flex gap-1 ml-auto bg-gray-950 border border-gray-800 rounded-lg p-1">
+                        <div className="ml-auto flex gap-1 rounded-xl border border-white/[.07] bg-black/20 p-1">
                           {(['details', 'images'] as const).map((mode) => (
                             <button
                               key={mode}

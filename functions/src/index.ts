@@ -3,7 +3,7 @@ import { initializeApp } from 'firebase-admin/app'
 import { getFirestore, FieldValue } from 'firebase-admin/firestore'
 import { onRequest } from 'firebase-functions/v2/https'
 import { HttpsError, onCall } from 'firebase-functions/v2/https'
-import { createMtgMcpHandler, type Store } from './mtgMcp.js'
+import { createMtgMcpHandler, readMcpDecks, type Store } from './mtgMcp.js'
 
 initializeApp()
 
@@ -72,15 +72,17 @@ function compactCollectionCard(data: any) {
   }
 }
 
-function compactDeck(data: any) {
+function compactDeck(data: any, id?: string) {
   return {
-    id: data.id,
+    id: data.id ?? id,
     name: data.name,
-    publicUrl: data.publicUrl,
+    moxfieldUrl: data.moxfieldUrl ?? data.publicUrl,
     cards: (data.cards ?? []).map((card: any) => ({
       name: card.name,
       quantity: card.quantity,
       board: card.board,
+      setCode: card.setCode,
+      collectorNumber: card.collectorNumber,
     })),
   }
 }
@@ -127,7 +129,7 @@ export const chatgptContext = onRequest(
     const deckId = String(req.query.deckId ?? '').trim()
     const limit = limitParam(req.query.limit)
 
-    const response: { collection?: unknown[]; moxfieldDecks?: unknown[] } = {}
+    const response: { collection?: unknown[]; decks?: unknown[] } = {}
 
     if (include === 'all' || include === 'collection') {
       const snap = await db.collection(`users/${uid}/cards`).get()
@@ -143,13 +145,20 @@ export const chatgptContext = onRequest(
     }
 
     if (include === 'all' || include === 'decks') {
-      const snap = deckId
-        ? await db.doc(`users/${uid}/moxfieldDecks/${deckId}`).get()
-        : await db.collection(`users/${uid}/moxfieldDecks`).get()
-      const docs = 'docs' in snap ? snap.docs : snap.exists ? [snap] : []
+      const readDeckCollection = async (collectionName: string) => {
+        if (!deckId) return (await db.collection(`users/${uid}/${collectionName}`).get()).docs
+        const snapshot = await db.doc(`users/${uid}/${collectionName}/${deckId}`).get()
+        return snapshot.exists ? [snapshot] : []
+      }
+      const [currentDocs, legacyDocs] = await Promise.all([
+        readDeckCollection('decks'),
+        readDeckCollection('moxfieldDecks'),
+      ])
+      const deckMap = new Map<string, any>()
+      for (const doc of legacyDocs) deckMap.set(doc.id, compactDeck(doc.data(), doc.id))
+      for (const doc of currentDocs) deckMap.set(doc.id, compactDeck(doc.data(), doc.id))
 
-      response.moxfieldDecks = docs
-        .map((doc) => compactDeck(doc.data()))
+      response.decks = [...deckMap.values()]
         .filter((deck: any) => !search ||
           matchesSearch(deck.name, search) ||
           deck.cards.some((card: any) => matchesSearch(card.name, search))
@@ -256,13 +265,17 @@ const mcpStore: Store = {
     return snap.docs.map(doc => ({ id: doc.id, data: doc.data() }))
   },
   async decks(uid) {
-    const snap = await db.collection(`users/${uid}/moxfieldDecks`).get()
-    return snap.docs.map(doc => ({ id: doc.id, data: doc.data() }))
+    return readMcpDecks(async collection => {
+      const snap = await db.collection(`users/${uid}/${collection}`).get()
+      return snap.docs.map(doc => ({ id: doc.id, data: doc.data() }))
+    })
   },
   async deck(uid, id) {
-    const snap = await db.doc(`users/${uid}/moxfieldDecks/${id}`).get()
-    const data = snap.data()
-    return data ? { id: snap.id, data } : null
+    const docs = await readMcpDecks(async collection => {
+      const data = (await db.doc(`users/${uid}/${collection}/${id}`).get()).data()
+      return data ? [{ id, data }] : []
+    })
+    return docs[0] ?? null
   },
 }
 

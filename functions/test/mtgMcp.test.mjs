@@ -1,16 +1,16 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {createMtgMcpHandler, digest, pkce, RESOURCE} from '../src/mtgMcp.ts'
+import {createMtgMcpHandler, readMcpDecks, digest, pkce, RESOURCE} from '../src/mtgMcp.ts'
 const host = 'https://mtg-cards-56fbc.web.app'
 const redirect = 'https://chatgpt.com/connector_platform_oauth_redirect'
 const raw = 'mtg_' + 'a'.repeat(43)
 const raw2 = 'mtg_' + 'b'.repeat(43)
 
-function fixture() {
+function fixture(uris=[redirect]) {
   const docs=new Map(), parents=new Map([[digest(raw),{uid:'a',enabled:true}],[digest(raw2),{uid:'b',enabled:true}]])
   let time=1000000
   const cards={a:[{id:'1',data:{name:'Edgar Markov',quantity:1,binderName:'Vampires'}},{id:'2',data:{name:'Elvish Mystic',quantity:2,binderName:'Green'}}],b:[{id:'1',data:{name:'Black Lotus',quantity:1}}]}
-  const decks={a:[{id:'1',data:{name:'Vampires',cards:[{name:'Edgar Markov',quantity:1,board:'commander'}]}}],b:[{id:'2',data:{name:'Other',cards:[]}}]}
+  const decks={a:[{id:'1',data:{name:'Vampires',cards:[{name:'Edgar Markov',quantity:1,board:'commander',setCode:'INR',collectorNumber:'428'}]}}],b:[{id:'2',data:{name:'Other',cards:[]}}]}
   const store={
     async put(kind,key,data){docs.set(kind+':'+key,structuredClone(data))},
     async get(kind,key){return docs.get(kind+':'+key)??null},
@@ -20,7 +20,7 @@ function fixture() {
     async decks(uid){return decks[uid]??[]},
     async deck(uid,id){return (decks[uid]??[]).find(d=>d.id===id)??null}
   }
-  const handler=createMtgMcpHandler(store,{now:()=>time,fetchClient:async(id)=>({client_id:id,redirect_uris:[redirect],token_endpoint_auth_methods_supported:['none']})})
+  const handler=createMtgMcpHandler(store,{now:()=>time,fetchClient:async(id)=>({client_id:id,redirect_uris:uris,token_endpoint_auth_methods_supported:['none']})})
   async function request(method,path,{query={},body={},headers={}}={}) {
     const out={code:200,headers:{}}
     const res={set:(k,v)=>out.headers[k]=v,status(n){out.code=n;return this},json(v){out.body=v},send(v){out.body=v},redirect(n,url){out.code=n;out.location=url}}
@@ -70,8 +70,12 @@ test('valid bearer token authorizes OAuth; reads only that account and paginates
   const f=fixture(), client=await f.register(), {nonce,verifier,form}=await f.start(client)
   assert.equal(form.code,200);assert.ok(nonce);assert.equal(form.headers['Cache-Control'],'no-store')
   assert.ok(!form.body.includes(raw))
+  assert.equal(form.headers['Referrer-Policy'],'strict-origin')
+  assert.equal((await f.authorize(nonce,raw,{origin:'null'})).code,403)
   assert.equal((await f.authorize(nonce,raw,{origin:'https://evil.example'})).code,403)
-  assert.equal((await f.authorize(nonce,'invalid')).code,401)
+  const retry=await f.authorize(nonce,'invalid')
+  assert.equal(retry.code,401)
+  assert.equal(retry.headers['Referrer-Policy'],'strict-origin')
   const auth=await f.authorize(nonce)
   assert.equal(auth.code,303)
   const url=new URL(auth.location)
@@ -93,6 +97,9 @@ test('valid bearer token authorizes OAuth; reads only that account and paginates
   assert.equal(absent.body.result.structuredContent.totalRows,0)
   const d=await f.rpc('tools/call',{name:'get_deck',arguments:{deckId:'1'}},access)
   assert.equal(d.body.result.structuredContent.deck.cards[0].name,'Edgar Markov')
+  assert.equal(d.body.result.structuredContent.deck.cards[0].collectorNumber,'428')
+  const listed=await f.rpc('tools/call',{name:'list_decks',arguments:{search:'edgar'}},access)
+  assert.deepEqual(listed.body.result.structuredContent.decks.map(d=>[d.id,d.commanders]),[['1',['Edgar Markov']]])
   assert.equal((await f.rpc('tools/call',{name:'get_deck',arguments:{deckId:'2'}},access)).body.result.isError,true)
   const refresh=await f.request('POST','/mtg-oauth/token',{body:{grant_type:'refresh_token',client_id:client,resource:RESOURCE,refresh_token:tokens.body.refresh_token}})
   assert.equal(refresh.code,200)
@@ -129,4 +136,37 @@ test('CIMD accepts only verified ChatGPT metadata and access expires', async()=>
   assert.equal(r.body.result.structuredContent.cards[0].name,'Black Lotus')
   f.advance(60*60_000+1)
   assert.equal((await f.rpc('tools/call',{name:'search_collection'},t.body.access_token)).body.result.isError,true)
+})
+
+test('Codex loopback callback is restricted to its published client and bound port',async()=>{
+  const client='https://chatgpt.com/oauth/codex/client.json'
+  const uri='http://127.0.0.1:59608/callback'
+  const f=fixture(['http://127.0.0.1/callback'])
+  const {nonce,verifier,form}=await f.start(client,{redirect_uri:uri})
+  const retry=await f.authorize(nonce,'invalid')
+  for(const response of [form,retry]){
+    assert.ok(response.headers['Content-Security-Policy'].includes("form-action 'self' http://127.0.0.1:59608;"))
+  }
+  assert.ok(nonce)
+  const result=await f.authorize(nonce)
+  const code=new URL(result.location).searchParams.get('code')
+  assert.equal((await f.exchange(client,code,verifier,{redirect_uri:uri.replace('59608','59609')})).body.error,'invalid_grant')
+  assert.ok((await f.exchange(client,code,verifier,{redirect_uri:uri})).body.access_token)
+  for(const redirect_uri of [uri+'?next=evil',uri+'x',uri.replace('59608','99999'),uri.replace('127.0.0.1','example.com')]){
+    assert.equal((await f.start(client,{redirect_uri})).form.code,400)
+  }
+  assert.equal((await f.start(await f.register(),{redirect_uri:uri})).form.code,400)
+  assert.equal((await fixture().start(client,{redirect_uri:uri})).form.code,400)
+})
+
+test('saved decks override matching legacy IDs and preserve distinct legacy imports',async()=>{
+  const sources={
+    decks:[{id:'1',data:{name:'Updated'}},{id:'2',data:{name:'New'}}],
+    moxfieldDecks:[{id:'1',data:{name:'Old'}},{id:'3',data:{name:'Legacy'}}]
+  }
+  const load=id=>readMcpDecks(async key=>sources[key].filter(d=>!id||d.id===id))
+  assert.deepEqual((await load()).map(d=>d.data.name),['Legacy','New','Updated'])
+  assert.deepEqual(await load('1'),[sources.decks[0]])
+  assert.deepEqual(await load('3'),[sources.moxfieldDecks[1]])
+  assert.deepEqual(await load('4'),[])
 })

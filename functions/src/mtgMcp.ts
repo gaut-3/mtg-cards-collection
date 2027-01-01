@@ -17,6 +17,17 @@ type AuthRequest = { clientId: string; redirectUri: string; state: string; chall
 type AuthCode = AuthRequest & { uid: string; parentHash: string }
 type Credential = { uid: string; enabled: boolean }
 type Document = { id: string; data: Json }
+
+// Match My Decks: a saved deck supersedes the legacy import with the same ID.
+export async function readMcpDecks(
+  read: (collection: 'decks' | 'moxfieldDecks') => Promise<Document[]>
+): Promise<Document[]> {
+  const [current, legacy] = await Promise.all([read('decks'), read('moxfieldDecks')])
+  const merged = new Map(legacy.map(doc => [doc.id, doc]))
+  for (const doc of current) merged.set(doc.id, doc)
+  return [...merged.values()].sort((a,b) => text(a.data.name).localeCompare(text(b.data.name)))
+}
+
 export interface Store {
   get(kind: string, hash: string): Promise<Json | null>
   put(kind: string, hash: string, data: Json): Promise<void>
@@ -64,12 +75,16 @@ function isRedirect(uri: string) {
 function safeClient(clientId: string) {
   return clientId === CLIENT || /^https:\/\/chatgpt\.com\/oauth\/[a-zA-Z0-9_-]+\/client\.json$/.test(clientId)
 }
-function page(res: Response, status: number, message: string, formNonce?: string) {
+function page(res: Response, status: number, message: string, formNonce?: string, verifiedRedirect?: string) {
   res.set('Content-Type', 'text/html; charset=utf-8')
-  res.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
-  res.set('X-Frame-Options', 'DENY'); res.set('Referrer-Policy', 'no-referrer')
+  // Browsers may enforce form-action on the 303 destination as well as the POST.
+  const callback = verifiedRedirect ? ' ' + new URL(verifiedRedirect).origin : ''
+  res.set('Content-Security-Policy', `default-src 'none'; style-src 'unsafe-inline'; form-action 'self'${callback}; base-uri 'none'; frame-ancestors 'none'`)
+  res.set('X-Frame-Options', 'DENY')
+  // Preserve the POST Origin while keeping the authorization query out of Referer.
+  res.set('Referrer-Policy', formNonce ? 'strict-origin' : 'no-referrer')
   res.set('X-Content-Type-Options', 'nosniff')
-  res.status(status).send(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Connect MTG Hub</title><style>body{font:16px system-ui;background:#111827;color:#eee;max-width:34rem;margin:8vh auto;padding:1.5rem}h1{font-size:1.8rem}label,input,button{display:block;width:100%;box-sizing:border-box}input,button{padding:.85rem;border-radius:.5rem;margin:.7rem 0;font:inherit}button{background:#7c3aed;color:white;border:none;cursor:pointer}a{color:#c4b5fd}p{line-height:1.6}</style><h1>Connect MTG Hub</h1><p>${escape(message)}</p>${formNonce ? `<form method="post" action="/mtg-oauth/authorize"><input type="hidden" name="request" value="${escape(formNonce)}"><label for="token">ChatGPT Access Token</label><input id="token" name="token" type="password" autocomplete="off" required maxlength="100"><button type="submit">Authorize read-only access</button></form><p>Your token comes from MTG Hub Settings. This grants read-only access to your cards and imported decks. Revoking or regenerating the token disables this connection. <a href="/settings" target="_blank" rel="noopener noreferrer">Open MTG Hub settings</a>.</p>` : ''}</html>`)
+  res.status(status).send(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Connect MTG Hub</title><style>body{font:16px system-ui;background:#111827;color:#eee;max-width:34rem;margin:8vh auto;padding:1.5rem}h1{font-size:1.8rem}label,input,button{display:block;width:100%;box-sizing:border-box}input,button{padding:.85rem;border-radius:.5rem;margin:.7rem 0;font:inherit}button{background:#7c3aed;color:white;border:none;cursor:pointer}a{color:#c4b5fd}p{line-height:1.6}</style><h1>Connect MTG Hub</h1><p>${escape(message)}</p>${formNonce ? `<form method="post" action="/mtg-oauth/authorize"><input type="hidden" name="request" value="${escape(formNonce)}"><label for="token">ChatGPT Access Token</label><input id="token" name="token" type="password" autocomplete="off" required maxlength="100"><button type="submit">Authorize read-only access</button></form><p>Your token comes from MTG Hub Settings. This grants read-only access to your cards and saved decks. Revoking or regenerating the token disables this connection. <a href="/settings" target="_blank" rel="noopener noreferrer">Open MTG Hub settings</a>.</p>` : ''}</html>`)
 }
 
 const collectionSchema = {
@@ -77,24 +92,24 @@ const collectionSchema = {
   properties: { search: { type: 'string', description: 'Card name, type, binder, or set. Omit to browse all.' }, limit: { type: 'integer', minimum: 1, maximum: 100, default: 100 }, offset: { type: 'integer', minimum: 0, default: 0 } }
 }
 const deckSchema = { type: 'object', additionalProperties: false, properties: { deckId: {type:'string',description:'Exact id returned by list_decks.'} }, required: ['deckId'] }
-const listDeckSchema = { type:'object',additionalProperties:false,properties:{search:{type:'string',description:'Optional deck name filter.'}} }
+const listDeckSchema = { type:'object',additionalProperties:false,properties:{search:{type:'string',description:'Optional deck or card name filter.'}} }
 const tool = (name: string, title: string, description: string, inputSchema: Json) => ({
   name, title, description, inputSchema, annotations:{ readOnlyHint:true, destructiveHint:false, idempotentHint:true, openWorldHint:false },
   securitySchemes: READ_METADATA, _meta:{ securitySchemes: READ_METADATA }
 })
 const TOOLS = [
   tool('search_collection', 'Search collection', 'Read the current MTG Hub inventory. Filter by card name, type, binder or set; quantities, printing, color identity and binder are returned. Paginate using nextOffset until null. Totals are matches, not necessarily unallocated copies.', collectionSchema),
-  tool('list_decks', 'List decks', 'List all Moxfield decks imported in MTG Hub with stable ids, names and card counts. Does not include complete card lists.', listDeckSchema),
-  tool('get_deck', 'Get deck', 'Read the complete imported Moxfield deck for an id from list_decks, including each card quantity and board.', deckSchema),
+  tool('list_decks', 'List decks', 'List MTG Hub saved decks and legacy imports with IDs, commanders and card row counts. Search by deck or card name. Does not include complete card lists.', listDeckSchema),
+  tool('get_deck', 'Get deck', 'Read the complete saved or legacy MTG Hub deck for an id from list_decks, including card quantities, boards and printing details.', deckSchema),
 ]
 const card = (d: Json) => ({
   name: d.name ?? '', quantity: d.quantity ?? 0, setCode: d.setCode ?? null, setName: d.setName ?? null, collectorNumber: d.collectorNumber ?? null,
   foil: d.foil ?? null, binderName: d.binderName ?? null, typeLine: d.typeLine ?? null, rarity: d.rarity ?? null, cmc: d.cmc ?? null, manaCost: d.manaCost ?? null, commanderLegality: d.legalities?.commander ?? null,
   colors: d.colors ?? [], colorIdentity: d.colorIdentity ?? [], language: d.language ?? null, scryfallId: d.scryfallId ?? null, addedAt: d.addedAt ?? null
 })
-const deckCard = (d: Json) => ({name:d.name ?? '', quantity:d.quantity ?? 0, board:d.board ?? null,scryfallId:d.scryfallId ?? null})
+const deckCard = (d: Json) => ({name:d.name ?? '', quantity:d.quantity ?? 0, board:d.board ?? null,setCode:d.setCode ?? null,collectorNumber:d.collectorNumber ?? null,scryfallId:d.scryfallId ?? null})
 const list = (x: unknown): Json[] => Array.isArray(x) ? x.map(obj) : []
-const deck = (doc: Document) => ({ id:doc.id, name:doc.data.name ?? '', publicUrl:doc.data.publicUrl ?? null, syncedAt:doc.data.syncedAt ?? null, format:doc.data.format ?? null, cards:list(doc.data.cards).map(deckCard) })
+const deck = (doc: Document) => ({ id:doc.id, name:doc.data.name ?? '', publicUrl:doc.data.moxfieldUrl ?? doc.data.publicUrl ?? null, syncedAt:doc.data.syncedAt ?? null, format:doc.data.format ?? null, cards:list(doc.data.cards).map(deckCard) })
 const number = (x: unknown, fallback: number, max: number) => typeof x === 'number' && Number.isSafeInteger(x) && x >= 0 ? Math.min(x,max) : fallback
 function result(data: Json) { return {content:[{type:'text',text:JSON.stringify(data)}], structuredContent:data} }
 function failed(message: string, auth = false) { return {content:[{type:'text',text:message}],isError:true,...(auth ? {_meta:{'mcp/www_authenticate':[challenge]}} : {})} }
@@ -109,7 +124,14 @@ export function createMtgMcpHandler(store: Store, opts: Options = {}) {
   // Cache only validated, exact OpenAI client metadata; never fetch arbitrary client URLs.
   const clients = new Map<string, {value: Json; until: number}>()
   async function clientValid(id: string, redirect: string) {
-    if (!isRedirect(redirect)) return false
+    // Codex publishes a portless loopback URI and listens on a temporary port.
+    // Match metadata without the port, but bind the code to the full URI.
+    let metadataRedirect = redirect
+    if (id === 'https://chatgpt.com/oauth/codex/client.json') {
+      const match = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/callback$/.exec(redirect)
+      if (!match || Number(match[1]) > 65535) return false
+      metadataRedirect = 'http://127.0.0.1/callback'
+    } else if (!isRedirect(redirect)) return false
     if (id.startsWith('mtg-client-')) {
       const registered = await store.get('client',digest(id))
       return Array.isArray(registered?.redirectUris) && registered.redirectUris.includes(redirect)
@@ -124,7 +146,7 @@ export function createMtgMcpHandler(store: Store, opts: Options = {}) {
       cached = {value,until:now()+300_000}
       clients.set(id,cached)
     }
-    return cached.value.redirect_uris.includes(redirect)
+    return cached.value.redirect_uris.includes(metadataRedirect)
   }
   async function parentActive(hash: string, uid?: string) {
     const p = await store.parent(hash)
@@ -163,14 +185,14 @@ export function createMtgMcpHandler(store: Store, opts: Options = {}) {
     }
     if (name === 'list_decks') {
       const search = text(args.search).trim().toLowerCase().slice(0,256)
-      const decks = (await store.decks(uid)).map(deck).filter(d=>!search||matches(d.name,search))
-      return result({source:'MTG Hub imported decks',decks:decks.map(d=>({id:d.id,name:d.name,publicUrl:d.publicUrl,syncedAt:d.syncedAt,format:d.format,commanders:d.cards.filter(c=>c.board==='commander').map(c=>c.name),cardRows:d.cards.length}))})
+      const decks = (await store.decks(uid)).map(deck).filter(d=>!search||matches(d.name,search)||d.cards.some(c=>matches(c.name,search)))
+      return result({source:'MTG Hub saved decks',decks:decks.map(d=>({id:d.id,name:d.name,publicUrl:d.publicUrl,syncedAt:d.syncedAt,format:d.format,commanders:d.cards.filter(c=>c.board==='commander').map(c=>c.name),cardRows:d.cards.length}))})
     }
     if (name === 'get_deck') {
       const id = text(args.deckId)
       if (!id || id.includes('/') || id.length>256) return failed('Provide a valid deck ID from list_decks.')
       const found = await store.deck(uid,id)
-      return found ? result({source:'MTG Hub imported deck',deck:deck(found)}) : failed('Deck not found in the connected account.')
+      return found ? result({source:'MTG Hub saved deck',deck:deck(found)}) : failed('Deck not found in the connected account.')
     }
     return failed('Unknown tool.')
   }
@@ -202,7 +224,7 @@ export function createMtgMcpHandler(store: Store, opts: Options = {}) {
         const nonce=secret('mtgp_')
         const p: AuthRequest={clientId,redirectUri,state,challenge:codeChallenge,resource,scope,expires:now()+PENDING_TTL}
         await store.put('pending',digest(nonce),p)
-        page(res,200,'Enter the private access token from your MTG Hub account to connect ChatGPT.',nonce);return
+        page(res,200,'Enter the private access token from your MTG Hub account to connect ChatGPT.',nonce,redirectUri);return
       }
       if (req.method==='POST' && req.path==='/mtg-oauth/authorize') {
         if (req.header('origin')!==undefined && req.header('origin')!==ORIGIN) {page(res,403,'Invalid form origin.');return}
@@ -211,7 +233,7 @@ export function createMtgMcpHandler(store: Store, opts: Options = {}) {
         if (!p||p.expires<=now()) {page(res,400,'This connection request expired. Return to ChatGPT and start again.');return}
         const parentHash=/^mtg_[A-Za-z0-9_-]{43}$/.test(token)?digest(token):''
         const parent=parentHash?await parentActive(parentHash):null
-        if (!parent) {page(res,401,'Invalid or revoked MTG Hub token. Enter a valid token.',nonce);return}
+        if (!parent) {page(res,401,'Invalid or revoked MTG Hub token. Enter a valid token.',nonce,p.redirectUri);return}
         const pending=await store.take('pending',digest(nonce),d=>d.expires>now())
         if (!pending) {page(res,400,'This connection request was already used.');return}
         const code=secret('mtgc_')

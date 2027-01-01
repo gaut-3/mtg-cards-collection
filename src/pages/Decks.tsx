@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { Layers, CheckCircle, XCircle, ExternalLink, ShoppingCart } from 'lucide-react'
 import { useAuthContext } from '../components/shared/AuthContext'
 import { useCollection } from '../hooks/useCollection'
+import { Skeleton } from '../components/shared/LoadingSkeleton'
 import { parseDeckList, buildDeckDiff } from '../lib/deckMatcher'
 import type { DeckDiffResult } from '../types/deck'
 
@@ -14,7 +15,7 @@ const PLACEHOLDER = `1 Sol Ring
 
 export default function Decks() {
   const { user } = useAuthContext()
-  const { cards } = useCollection(user?.uid ?? null)
+  const { cards, loading: collectionLoading } = useCollection(user?.uid ?? null)
 
   // Pre-populate from Builder page if available — DECK BUILDER integration
   const [deckText, setDeckText] = useState(() => {
@@ -64,25 +65,33 @@ export default function Decks() {
     : 0
 
   return (
-    <div className="max-w-4xl">
-      <div className="flex items-center gap-3 mb-1">
-        <Layers className="w-6 h-6 text-violet-400" />
-        <h1 className="text-2xl font-bold text-white">Deck Analyzer</h1>
+    <div className="max-w-5xl space-y-5">
+      <div className="relative isolate overflow-hidden rounded-3xl border border-white/[.07] bg-gradient-to-br from-[#151321] via-[#11121a] to-[#10141a] p-5 sm:p-7">
+        <div className="pointer-events-none absolute -right-12 -top-24 -z-10 h-64 w-64 rounded-full bg-violet-500/15 blur-3xl" />
+        <div className="flex items-start gap-3">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-violet-400/10 text-violet-200 ring-1 ring-inset ring-violet-200/10">
+            <Layers className="h-5 w-5" />
+          </span>
+          <div>
+            <p className="mb-1 text-[10px] font-semibold uppercase tracking-[.18em] text-violet-200/70">Deck studio</p>
+            <h1 className="text-3xl font-semibold tracking-tight text-white">Deck analyzer</h1>
+            <p className="mt-2 text-sm text-slate-400">
+              Compare a decklist against your collection and build a focused buy list.
+            </p>
+          </div>
+        </div>
       </div>
-      <p className="text-gray-400 text-sm mb-6">
-        Paste a decklist to see what you already own and what you still need to buy.
-      </p>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 sm:gap-6">
         {/* Input */}
-        <div>
-          <label className="block text-sm text-gray-400 mb-2">Decklist</label>
+        <div className="rounded-2xl border border-white/[.07] bg-white/[.035] p-4 sm:p-5">
+          <label className="mb-2 block text-sm font-medium text-slate-200">Decklist</label>
           <textarea
             value={deckText}
             onChange={(e) => setDeckText(e.target.value)}
             placeholder={PLACEHOLDER}
-            rows={16}
-            className="w-full bg-gray-900 border border-gray-800 rounded-xl px-4 py-3 text-white text-sm font-mono placeholder-gray-600 focus:outline-none focus:border-violet-500 transition resize-none"
+            rows={14}
+            className="w-full resize-y rounded-xl border border-white/[.08] bg-black/20 px-4 py-3 font-mono text-sm text-white placeholder-slate-600 transition focus:border-violet-300/30 focus:outline-none sm:resize-none"
           />
           <p className="text-gray-600 text-xs mt-1 mb-3">
             Supports: "4 Lightning Bolt", "4x Lightning Bolt (M21) 149", MTGO/Arena format
@@ -90,7 +99,7 @@ export default function Decks() {
           <button
             onClick={handleAnalyze}
             disabled={loading || !deckText.trim() || cards.length === 0}
-            className="w-full bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white font-medium py-2.5 rounded-lg transition flex items-center justify-center gap-2"
+            className="flex w-full items-center justify-center gap-2 rounded-xl bg-violet-500 py-3 text-sm font-semibold text-white shadow-lg shadow-violet-950/30 transition hover:bg-violet-400 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {loading ? (
               <>
@@ -101,7 +110,7 @@ export default function Decks() {
               'Analyze deck'
             )}
           </button>
-          {cards.length === 0 && (
+          {cards.length === 0 && !collectionLoading && (
             <p className="text-amber-500 text-xs mt-2">
               Import your collection first to use the deck analyzer.
             </p>
@@ -110,11 +119,16 @@ export default function Decks() {
         </div>
 
         {/* Results */}
-        <div>
-          {diff ? (
+        <div className="min-h-72 rounded-2xl border border-white/[.07] bg-white/[.025] p-4 sm:p-5">
+          {loading || collectionLoading ? (
+            <div className="space-y-3" aria-label="Loading deck comparison">
+              <Skeleton className="h-24 w-full" />
+              {Array.from({ length: 5 }, (_, i) => <Skeleton key={i} className="h-12 w-full" />)}
+            </div>
+          ) : diff ? (
             <div>
               {/* Summary bar */}
-              <div className="bg-gray-900 border border-gray-800 rounded-xl p-4 mb-4">
+              <div className="mb-4 rounded-xl border border-white/[.07] bg-white/[.035] p-4">
                 <div className="flex justify-between text-sm mb-2">
                   <span className="text-green-400 font-medium">
                     {diff.owned.length} owned
@@ -129,7 +143,7 @@ export default function Decks() {
                     style={{ width: `${ownedPct}%` }}
                   />
                 </div>
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-gray-400 text-xs">{ownedPct}% owned</span>
                   <span className="text-amber-400 text-xs font-semibold">
                     Buy list total: ${diff.totalMissingUsd.toFixed(2)}
@@ -138,15 +152,15 @@ export default function Decks() {
               </div>
 
               {/* Tabs */}
-              <div className="flex gap-2 mb-3">
+              <div className="mb-3 flex gap-2">
                 {(['missing', 'owned'] as const).map((t) => (
                   <button
                     key={t}
                     onClick={() => setTab(t)}
                     className={`px-3 py-1.5 rounded-lg text-sm font-medium transition ${
                       tab === t
-                        ? 'bg-violet-600/20 text-violet-300 border border-violet-600/40'
-                        : 'text-gray-500 hover:text-white'
+                        ? 'bg-violet-400/10 text-violet-100 ring-1 ring-inset ring-violet-300/20'
+                        : 'text-slate-500 hover:text-white'
                     }`}
                   >
                     {t === 'missing' ? `Missing (${diff.missing.length})` : `Owned (${diff.owned.length})`}

@@ -129,7 +129,7 @@ function DeckDetail({
   const sendToAnalyzer = () => {
     // Store in sessionStorage so the Decks page can pick it up
     sessionStorage.setItem('builder_deck', deckText)
-    navigate('/decks')
+    navigate('/deck-analyzer')
   }
 
   // Group suggested deck by type

@@ -255,6 +255,43 @@ export async function lookupCardsByName(
   return result
 }
 
+export async function lookupCardsByPrinting(
+  printings: Array<{ setCode: string; collectorNumber: string }>
+): Promise<Map<string, ScryfallCard>> {
+  const unique = [...new Map(
+    printings
+      .filter((printing) => printing.setCode && printing.collectorNumber)
+      .map((printing) => [`${printing.setCode.toLowerCase()}/${printing.collectorNumber.toLowerCase()}`, printing] as const)
+  ).values()]
+  const result = new Map<string, ScryfallCard>()
+
+  for (let start = 0; start < unique.length; start += BATCH_SIZE) {
+    const batch = unique.slice(start, start + BATCH_SIZE)
+    const response = await fetch(`${BASE}/cards/collection`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'User-Agent': 'MTGHub/1.0',
+      },
+      body: JSON.stringify({
+        identifiers: batch.map(({ setCode, collectorNumber }) => ({ set: setCode, collector_number: collectorNumber })),
+      }),
+    })
+    if (!response.ok) continue
+
+    const data = await response.json()
+    for (const card of (data.data ?? []) as ScryfallCard[]) {
+      cacheCard(card)
+      result.set(`${card.set.toLowerCase()}/${card.collector_number.toLowerCase()}`, card)
+    }
+
+    if (start + BATCH_SIZE < unique.length) await sleep(DELAY_MS)
+  }
+
+  return result
+}
+
 // ---------------------------------------------------------------------------
 // Fetch all printings of a single card by exact name
 // ---------------------------------------------------------------------------

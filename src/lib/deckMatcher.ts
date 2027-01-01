@@ -34,6 +34,45 @@ export function parseDeckList(text: string): DeckLine[] {
   return result
 }
 
+export interface ParsedDeckCard extends DeckLine {
+  board: 'commander' | 'mainboard' | 'sideboard' | 'companion'
+}
+
+/** Parse ManaBox deck exports while preserving board sections and printing IDs. */
+export function parseManaBoxDeck(text: string): ParsedDeckCard[] {
+  const result: ParsedDeckCard[] = []
+  let board: ParsedDeckCard['board'] = 'mainboard'
+
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.trim()
+    if (!line) continue
+
+    const section = line.replace(/^\/\//, '').replace(/:$/, '').trim().toLowerCase()
+    if (/^(commander|commanders)$/.test(section)) {
+      board = 'commander'
+      continue
+    }
+    if (/^(mainboard|main deck|deck)$/.test(section)) {
+      board = 'mainboard'
+      continue
+    }
+    if (/^(sideboard|side board)$/.test(section)) {
+      board = 'sideboard'
+      continue
+    }
+    if (/^(companion)$/.test(section)) {
+      board = 'companion'
+      continue
+    }
+    if (line.startsWith('//') || line.startsWith('#')) continue
+
+    const parsed = parseDeckList(line)[0]
+    if (parsed) result.push({ ...parsed, board })
+  }
+
+  return result
+}
+
 // ---------------------------------------------------------------------------
 // Build deck diff — basic pass (fast, no all-printings data)
 // ---------------------------------------------------------------------------

@@ -8,14 +8,14 @@ const ENDPOINT = 'https://europe-west6-mtg-cards-56fbc.cloudfunctions.net/chatgp
 const OPENAPI_SCHEMA = `openapi: 3.1.0
 info:
   title: MTG Collection Context
-  version: 1.0.0
+  version: 1.1.0
 servers:
   - url: https://europe-west6-mtg-cards-56fbc.cloudfunctions.net
 paths:
   /chatgptContext:
     get:
       operationId: getMtgContext
-      summary: Get the user's MTG collection and imported Moxfield decks
+      summary: Get the user's MTG collection and saved decks
       security:
         - bearerAuth: []
       parameters:
@@ -63,12 +63,14 @@ paths:
                           type: string
                         quantity:
                           type: integer
-                  moxfieldDecks:
+                  decks:
                     type: array
                     items:
                       type: object
                       properties:
                         name:
+                          type: string
+                        moxfieldUrl:
                           type: string
                         cards:
                           type: array
@@ -79,6 +81,12 @@ paths:
                                 type: string
                               quantity:
                                 type: integer
+                              board:
+                                type: string
+                              setCode:
+                                type: string
+                              collectorNumber:
+                                type: string
         "401":
           description: Invalid or missing token
           content:
