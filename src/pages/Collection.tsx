@@ -1,11 +1,12 @@
-import { useState, useMemo, useEffect } from 'react'
+import { useState, useMemo, useEffect, useDeferredValue } from 'react'
 import { Link } from 'react-router-dom'
 import { RefreshCw, Search, SlidersHorizontal, Upload, X } from 'lucide-react'
 import { useAuthContext } from '../components/shared/AuthContext'
 import { useCollection } from '../hooks/useCollection'
 import { useDecks } from '../hooks/useDecks'
+import { CollectionGrid } from '../components/collection/CollectionGrid'
 import { CardGridSkeleton, Skeleton } from '../components/shared/LoadingSkeleton'
-import { lookupCardsByName, lookupCardsByPrinting } from '../lib/scryfallClient'
+import { deckCardMetadataKey, lookupDeckCardMetadata } from '../lib/scryfallClient'
 import type { EnrichedCard, ScryfallCard } from '../types/scryfall'
 import type { SavedDeckCard } from '../types/savedDeck'
 
@@ -85,12 +86,6 @@ function excludesColorIdentity(identity: string[], excluded: Set<string>) {
   return [...excluded].some((color) => color !== 'C' && identity.includes(color))
 }
 
-function deckCardMetadataKey(name: string, setCode?: string, collectorNumber?: string) {
-  return setCode && collectorNumber
-    ? `printing:${setCode.toLowerCase()}/${collectorNumber.toLowerCase()}`
-    : `name:${name.toLowerCase()}`
-}
-
 function cardPrice(card: EnrichedCard): number {
   if (card.foil !== 'normal') {
     return parseFloat(card.prices.usd_foil ?? card.prices.usd ?? '0')
@@ -152,6 +147,7 @@ export default function Collection() {
   const [deckCardMetadata, setDeckCardMetadata] = useState<Map<string, ScryfallCard>>(new Map())
 
   const [search, setSearch] = useState('')
+  const deferredSearch = useDeferredValue(search)
   const [filterColors, setFilterColors] = useState<Set<string>>(new Set())
   const [filterExactColors, setFilterExactColors] = useState<Set<string>>(new Set())
   const [excludedColors, setExcludedColors] = useState<Set<string>>(new Set())
@@ -178,26 +174,9 @@ export default function Collection() {
     }
 
     let cancelled = false
-    const names = [...new Set(deckCards.map((card) => card.name))]
-    const printings = deckCards.flatMap((card) =>
-      card.setCode && card.collectorNumber
-        ? [{ setCode: card.setCode, collectorNumber: card.collectorNumber }]
-        : []
-    )
-    Promise.all([lookupCardsByPrinting(printings), lookupCardsByName(names)])
-      .then(([printingMetadata, nameMetadata]) => {
-        if (cancelled) return
-        const metadata = new Map<string, ScryfallCard>()
-        for (const card of deckCards) {
-          const exactKey = deckCardMetadataKey(card.name, card.setCode, card.collectorNumber)
-          const exact = card.setCode && card.collectorNumber
-            ? printingMetadata.get(`${card.setCode.toLowerCase()}/${card.collectorNumber.toLowerCase()}`)
-            : undefined
-          const named = nameMetadata.get(card.name.toLowerCase())
-          if (exact ?? named) metadata.set(exactKey, exact ?? named!)
-          if (named) metadata.set(deckCardMetadataKey(card.name), named)
-        }
-        setDeckCardMetadata(metadata)
+    lookupDeckCardMetadata(deckCards)
+      .then((metadata) => {
+        if (!cancelled) setDeckCardMetadata(metadata)
       })
       .catch((error) => console.warn('Could not load metadata for deck cards.', error))
 
@@ -220,8 +199,8 @@ export default function Collection() {
   const filtered = useMemo(() => {
     let result = filterDeck ? [] : cards
 
-    if (search) {
-      const q = search.toLowerCase()
+    if (deferredSearch) {
+      const q = deferredSearch.toLowerCase()
       result = result.filter(
         (c) =>
           c.name.toLowerCase().includes(q) ||
@@ -259,84 +238,45 @@ export default function Collection() {
       result = result.filter((c) => c.binderName === filterBinder)
     }
 
-    result = [...result].sort((a, b) => {
-      let cmp = 0
-      if (sortKey === 'name') cmp = a.name.localeCompare(b.name)
-      else if (sortKey === 'price') cmp = cardPrice(a) - cardPrice(b)
-      else if (sortKey === 'rarity')
-        cmp = (RARITY_ORDER[a.rarity] ?? 0) - (RARITY_ORDER[b.rarity] ?? 0)
-      else if (sortKey === 'cmc') cmp = a.cmc - b.cmc
-      else if (sortKey === 'quantity') cmp = a.quantity - b.quantity
-      return sortDir === 'asc' ? cmp : -cmp
-    })
-
     return result
-  }, [cards, search, filterDeck, filterColors, filterExactColors, excludedColors, filterRarity, filterSets, filterType,
-      filterCmcMin, filterCmcMax, filterFoil, filterFormat, filterBinder,
-      sortKey, sortDir])
+  }, [cards, deferredSearch, filterDeck, filterColors, filterExactColors, excludedColors, filterRarity, filterSets, filterType,
+      filterCmcMin, filterCmcMax, filterFoil, filterFormat, filterBinder])
 
-  const filteredDecks = useMemo(() => decks
-    .filter((deck) => !filterDeck || deck.id === filterDeck)
-    .map((deck) => {
-    const query = search.trim().toLowerCase()
-    const deckNameMatches = Boolean(query) && deck.name.toLowerCase().includes(query)
-    const deckCards = deck.cards
-      .map((card, index) => ({
-        card,
-        index,
-        metadata: deckCardMetadata.get(deckCardMetadataKey(card.name, card.setCode, card.collectorNumber))
-          ?? deckCardMetadata.get(deckCardMetadataKey(card.name)),
-      }))
-      .filter(({ card, metadata }) => {
-        const searchMatches = [
-          card.name,
-          metadata?.type_line ?? '',
-          metadata?.oracle_text ?? metadata?.card_faces?.[0]?.oracle_text ?? '',
-        ].some((value) => value.toLowerCase().includes(query))
-        if (query && !deckNameMatches && !searchMatches) return false
-        const colorIdentity = metadata?.color_identity ?? []
-        if (!matchesColorIdentity(colorIdentity, filterColors, false)) return false
-        if (!matchesColorIdentity(colorIdentity, filterExactColors, true)) return false
-        if (excludesColorIdentity(colorIdentity, excludedColors)) return false
-        if (filterRarity && metadata?.rarity !== filterRarity) return false
-        if (filterSets.size > 0 && (!metadata || !filterSets.has(metadata.set_name))) return false
-        if (filterType && !metadata?.type_line.includes(filterType)) return false
-        if (filterCmcMin !== '' && (metadata?.cmc ?? -1) < parseFloat(filterCmcMin)) return false
-        if (filterCmcMax !== '' && (metadata?.cmc ?? Number.POSITIVE_INFINITY) > parseFloat(filterCmcMax)) return false
-        if (filterFoil && filterFoil !== 'normal') return false
-        if (filterFormat && metadata?.legalities[filterFormat] !== 'legal') return false
-        if (filterBinder && filterBinder !== `Deck: ${deck.name}`) return false
-        return true
+  const filteredDecks = useMemo(() => {
+    const query = deferredSearch.trim().toLowerCase()
+    return decks
+      .filter((deck) => !filterDeck || deck.id === filterDeck)
+      .map((deck) => {
+        const searchCards = Boolean(query) && !deck.name.toLowerCase().includes(query)
+        const deckCards = deck.cards
+          .map((card, index) => ({ card, index, metadata: deckCardMetadata.get(deckCardMetadataKey(card)) }))
+          .filter(({ card, metadata }) => {
+            if (searchCards && ![
+              card.name,
+              metadata?.type_line ?? '',
+              metadata?.oracle_text ?? metadata?.card_faces?.[0]?.oracle_text ?? '',
+            ].some((value) => value.toLowerCase().includes(query))) return false
+
+            const colorIdentity = metadata?.color_identity ?? []
+            if (!matchesColorIdentity(colorIdentity, filterColors, false)) return false
+            if (!matchesColorIdentity(colorIdentity, filterExactColors, true)) return false
+            if (excludesColorIdentity(colorIdentity, excludedColors)) return false
+            if (filterRarity && metadata?.rarity !== filterRarity) return false
+            if (filterSets.size > 0 && (!metadata || !filterSets.has(metadata.set_name))) return false
+            if (filterType && !metadata?.type_line.includes(filterType)) return false
+            if (filterCmcMin !== '' && (metadata?.cmc ?? -1) < parseFloat(filterCmcMin)) return false
+            if (filterCmcMax !== '' && (metadata?.cmc ?? Number.POSITIVE_INFINITY) > parseFloat(filterCmcMax)) return false
+            if (filterFoil && filterFoil !== 'normal') return false
+            if (filterFormat && metadata?.legalities[filterFormat] !== 'legal') return false
+            if (filterBinder && filterBinder !== `Deck: ${deck.name}`) return false
+            return true
+          })
+        return { id: deck.id, name: deck.name, cards: deckCards }
       })
-      .sort((a, b) => {
-        let cmp = 0
-        if (sortKey === 'name') cmp = a.card.name.localeCompare(b.card.name)
-        else if (sortKey === 'price') {
-          cmp = parseFloat(a.metadata?.prices.usd ?? '0') - parseFloat(b.metadata?.prices.usd ?? '0')
-        } else if (sortKey === 'rarity') {
-          cmp = (RARITY_ORDER[a.metadata?.rarity ?? 'common'] ?? 0) - (RARITY_ORDER[b.metadata?.rarity ?? 'common'] ?? 0)
-        } else if (sortKey === 'cmc') cmp = (a.metadata?.cmc ?? 0) - (b.metadata?.cmc ?? 0)
-        else if (sortKey === 'quantity') cmp = a.card.quantity - b.card.quantity
-        return sortDir === 'asc' ? cmp : -cmp
-      })
-
-    const groups = new Map<string, typeof deckCards>()
-    for (const entry of deckCards) {
-      const group = deckCardGroup(entry.metadata, deck.name, groupBy)
-      if (!groups.has(group)) groups.set(group, [])
-      groups.get(group)!.push(entry)
-    }
-    const groupNames = groupBy === 'none' ? [''] : sortGroups([...groups.keys()], groupBy)
-    const groupedCards = groupNames.map((label) => ({
-      label,
-      cards: groupBy === 'none' ? deckCards : groups.get(label) ?? [],
-    }))
-
-    return { ...deck, cards: deckCards, groupedCards }
-  }), [
-    decks, deckCardMetadata, search, filterDeck, filterColors, filterExactColors, excludedColors, filterRarity, filterSets,
+  }, [
+    decks, deckCardMetadata, deferredSearch, filterDeck, filterColors, filterExactColors, excludedColors, filterRarity, filterSets,
     filterType, filterCmcMin, filterCmcMax, filterFoil, filterFormat,
-    filterBinder, sortKey, sortDir, groupBy,
+    filterBinder,
   ])
 
   const combinedGroups = useMemo(() => {
@@ -369,35 +309,30 @@ export default function Collection() {
       groups.get(label)!.push(entry)
     }
 
+    const price = (entry: GridEntry) => entry.source === 'collection'
+      ? cardPrice(entry.card)
+      : parseFloat(entry.metadata?.prices.usd ?? '0')
+    const rarity = (entry: GridEntry) => entry.source === 'collection'
+      ? entry.card.rarity
+      : entry.metadata?.rarity ?? 'common'
+    const cmc = (entry: GridEntry) => entry.source === 'collection'
+      ? entry.card.cmc
+      : entry.metadata?.cmc ?? 0
+    const compareCards = (a: GridEntry, b: GridEntry) => {
+      let cmp = 0
+      if (sortKey === 'name') cmp = a.card.name.localeCompare(b.card.name)
+      else if (sortKey === 'price') cmp = price(a) - price(b)
+      else if (sortKey === 'rarity') cmp = (RARITY_ORDER[rarity(a)] ?? 0) - (RARITY_ORDER[rarity(b)] ?? 0)
+      else if (sortKey === 'cmc') cmp = cmc(a) - cmc(b)
+      else if (sortKey === 'quantity') cmp = a.card.quantity - b.card.quantity
+      if (cmp === 0 && a.source !== b.source) cmp = a.source === 'collection' ? -1 : 1
+      return sortDir === 'asc' ? cmp : -cmp
+    }
     const labels = groupBy === 'none' ? [''] : sortGroups([...groups.keys()], groupBy)
-    return labels.map((label) => ({
-      label,
-      cards: (groups.get(label) ?? []).sort((a, b) => {
-        const cardName = (entry: GridEntry) => entry.card.name
-        const price = (entry: GridEntry) => entry.source === 'collection'
-          ? cardPrice(entry.card)
-          : parseFloat(entry.metadata?.prices.usd ?? '0')
-        const rarity = (entry: GridEntry) => entry.source === 'collection'
-          ? entry.card.rarity
-          : entry.metadata?.rarity ?? 'common'
-        const cmc = (entry: GridEntry) => entry.source === 'collection'
-          ? entry.card.cmc
-          : entry.metadata?.cmc ?? 0
-        const quantity = (entry: GridEntry) => entry.card.quantity
-
-        let cmp = 0
-        if (sortKey === 'name') cmp = cardName(a).localeCompare(cardName(b))
-        else if (sortKey === 'price') cmp = price(a) - price(b)
-        else if (sortKey === 'rarity') cmp = (RARITY_ORDER[rarity(a)] ?? 0) - (RARITY_ORDER[rarity(b)] ?? 0)
-        else if (sortKey === 'cmc') cmp = cmc(a) - cmc(b)
-        else if (sortKey === 'quantity') cmp = quantity(a) - quantity(b)
-        if (cmp === 0 && a.source !== b.source) cmp = a.source === 'collection' ? -1 : 1
-        return sortDir === 'asc' ? cmp : -cmp
-      }),
-    }))
+    return labels.map((label) => ({ label, cards: (groups.get(label) ?? []).sort(compareCards) }))
   }, [filtered, filteredDecks, groupBy, sortKey, sortDir])
 
-  const totalUsd = filtered.reduce((s, c) => s + cardPrice(c) * c.quantity, 0)
+  const totalUsd = useMemo(() => filtered.reduce((s, c) => s + cardPrice(c) * c.quantity, 0), [filtered])
   const deckCardCount = filteredDecks.reduce((sum, deck) => sum + deck.cards.length, 0)
   const displayedCardCount = filtered.length + deckCardCount
 
@@ -874,33 +809,22 @@ export default function Collection() {
         </span>
       </div>
 
-      {/* Owned and deck cards share the same searchable, filterable grid. */}
-      {combinedGroups.map(({ label, cards: groupCards }) => (
-        <div key={label || '__all'} className="mb-6">
-          {/* Group header */}
-          {groupBy !== 'none' && (
-            <div className="flex items-center gap-3 mb-3">
-              <span className="text-white font-semibold text-sm">{label}</span>
-              <div className="flex-1 h-px bg-gray-800" />
-              <span className="text-gray-600 text-xs shrink-0">{groupCards.length} cards</span>
-            </div>
+      {displayedCardCount > 0 && (
+        <CollectionGrid
+          groups={combinedGroups}
+          showHeaders={groupBy !== 'none'}
+          renderCard={(entry) => entry.source === 'collection' ? (
+            <CardTile key={entry.key} card={entry.card} onClick={() => setSelectedCard(entry.card)} />
+          ) : (
+            <DeckCardTile
+              key={entry.key}
+              card={entry.card}
+              metadata={entry.metadata}
+              deckName={entry.deckName}
+            />
           )}
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3">
-            {groupCards.map((entry) => (
-              entry.source === 'collection' ? (
-                <CardTile key={entry.key} card={entry.card} onClick={() => setSelectedCard(entry.card)} />
-              ) : (
-                <DeckCardTile
-                  key={entry.key}
-                  card={entry.card}
-                  metadata={entry.metadata}
-                  deckName={entry.deckName}
-                />
-              )
-            ))}
-          </div>
-        </div>
-      ))}
+        />
+      )}
 
       {displayedCardCount === 0 && (
         <div className="text-center py-16 text-gray-500">No cards match your filters.</div>

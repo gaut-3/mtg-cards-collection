@@ -1,26 +1,32 @@
 # MTG Hub — modern ChatGPT plugin connection
 
-The existing REST action and token generator are unchanged. The new read-only
-MCP endpoint is https://mtg-cards-56fbc.web.app/mtg-mcp. It serves live Firestore
-collection and imported Moxfield deck data, not the October CSV snapshot.
+The read-only MCP endpoint is https://mtg-cards-56fbc.web.app/mtg-mcp. It reads the
+live Firestore collection, saved ManaBox decks, and legacy Moxfield imports.
+MTG Hub Settings shows the MCP setup and the legacy REST Action schema.
 
 ## Connect
 
-Use the MCP server URL in ChatGPT's custom plugin/connector settings. Select
-OAuth (CIMD, public client/PKCE, or DCR where available). When ChatGPT prompts
-you to connect, the MTG Hub authorization page asks for the **ChatGPT Access
-Token** from MTG Hub Settings. Use an existing saved token, or regenerate one
-in Settings if you no longer have it. Do not put a token in a prompt,
-configuration file, repository, URL, or plugin archive.
+In [ChatGPT Plugins](https://chatgpt.com/plugins) choose **+ → Add custom MCP
+server**, enter the MCP server URL, and select **OAuth** (CIMD, public client/PKCE,
+or DCR where available). Create it as a plugin. During connection, the MTG Hub
+authorization page asks for the **ChatGPT Access Token** from MTG Hub Settings.
+Use an existing saved token, or regenerate one in Settings if you no longer
+have it. Enter it only on the MTG Hub authorization page.
+
+Install the connected plugin and select it with **@** in a new chat. To use
+live data from a skills-only plugin, include the connected MCP app in that
+plugin.
 
 The user authorizes only the read-only collection scope. The server exchanges
 a short-lived single-use authorization code for expiring, scoped opaque OAuth
 tokens. Only hashes are stored. Revoking or regenerating the original MTG
 token immediately invalidates the linked grants. Refresh tokens rotate.
 
-Tools: search_collection (filter, totals, pagination; no allocation claims),
-list_decks, get_deck (complete imported list). Data stays scoped to the Firebase
+Tools: search_collection (filter, totals, pagination), list_decks, and get_deck
+(complete saved deck). Data stays scoped to the Firebase
 user associated with the token. No tool changes cards or decks.
+For unfiltered browsing, pass `nextCursor` as `cursor` on the next call.
+For a filtered search, repeat the search with `nextOffset` as `offset`.
 
 ## Deployment and validation
 

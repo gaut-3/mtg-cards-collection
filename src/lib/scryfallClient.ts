@@ -16,6 +16,7 @@ type CacheEntry<T> = {
 
 const inFlightCardBatches = new Map<string, Promise<ScryfallCard[]>>()
 const inFlightNameBatches = new Map<string, Promise<Map<string, ScryfallCard>>>()
+const inFlightPrintingBatches = new Map<string, Promise<ScryfallCard[]>>()
 const inFlightPrintings = new Map<string, Promise<ScryfallPrinting[]>>()
 
 function cacheKey(prefix: string, key: string) {
@@ -57,10 +58,9 @@ function printingsKey(name: string) {
   return cacheKey('mtg-scryfall-printings', name)
 }
 
-function cacheCard(card: ScryfallCard, requestedName?: string) {
+function cacheCard(card: ScryfallCard) {
   writeCache(cardIdKey(card.id), card)
   writeCache(cardNameKey(card.name), card)
-  if (requestedName) writeCache(cardNameKey(requestedName), card)
 }
 
 // ---------------------------------------------------------------------------
@@ -218,27 +218,22 @@ export async function lookupCardsByName(
 
     const request = (async () => {
       const batchResult = new Map<string, ScryfallCard>()
-    const identifiers = batch.map((name) => ({ name }))
-    const response = await fetch(`${BASE}/cards/collection`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        'User-Agent': 'MTGHub/1.0',
-      },
-      body: JSON.stringify({ identifiers }),
-    })
-    if (!response.ok) return batchResult
-    const data = await response.json()
-    for (const card of (data.data ?? []) as ScryfallCard[]) {
+      const identifiers = batch.map((name) => ({ name }))
+      const response = await fetch(`${BASE}/cards/collection`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'User-Agent': 'MTGHub/1.0',
+        },
+        body: JSON.stringify({ identifiers }),
+      })
+      if (!response.ok) return batchResult
+      const data = await response.json()
+      for (const card of (data.data ?? []) as ScryfallCard[]) {
         cacheCard(card)
         batchResult.set(card.name.toLowerCase(), card)
-        const requested = batch.find((name) => name.toLowerCase() === card.name.toLowerCase())
-        if (requested) {
-          cacheCard(card, requested)
-          batchResult.set(requested.toLowerCase(), card)
-        }
-    }
+      }
       return batchResult
     })()
 
@@ -255,41 +250,105 @@ export async function lookupCardsByName(
   return result
 }
 
-export async function lookupCardsByPrinting(
-  printings: Array<{ setCode: string; collectorNumber: string }>
-): Promise<Map<string, ScryfallCard>> {
-  const unique = [...new Map(
-    printings
-      .filter((printing) => printing.setCode && printing.collectorNumber)
-      .map((printing) => [`${printing.setCode.toLowerCase()}/${printing.collectorNumber.toLowerCase()}`, printing] as const)
-  ).values()]
+type PrintingReference = { setCode: string; collectorNumber: string }
+type DeckCardReference = { name: string; setCode?: string; collectorNumber?: string }
+
+function printingKey(setCode: string, collectorNumber: string) {
+  return `${setCode.trim().toLowerCase()}/${collectorNumber.trim().toLowerCase()}`
+}
+
+function printingIdCacheKey(key: string) {
+  return cacheKey('mtg-scryfall-printing-id', key)
+}
+
+async function fetchPrintingBatch(printings: PrintingReference[]): Promise<ScryfallCard[]> {
+  const response = await fetch(`${BASE}/cards/collection`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      'User-Agent': 'MTGHub/1.0',
+    },
+    body: JSON.stringify({
+      identifiers: printings.map(({ setCode, collectorNumber }) => ({ set: setCode, collector_number: collectorNumber })),
+    }),
+  })
+  if (!response.ok) return []
+
+  const data = await response.json()
+  const cards = (data.data ?? []) as ScryfallCard[]
+  for (const card of cards) {
+    writeCache(cardIdKey(card.id), card)
+    writeCache(printingIdCacheKey(printingKey(card.set, card.collector_number)), card.id)
+  }
+  return cards
+}
+
+export async function lookupCardsByPrinting(printings: PrintingReference[]): Promise<Map<string, ScryfallCard>> {
   const result = new Map<string, ScryfallCard>()
+  const missing = new Map<string, PrintingReference>()
 
-  for (let start = 0; start < unique.length; start += BATCH_SIZE) {
-    const batch = unique.slice(start, start + BATCH_SIZE)
-    const response = await fetch(`${BASE}/cards/collection`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        'User-Agent': 'MTGHub/1.0',
-      },
-      body: JSON.stringify({
-        identifiers: batch.map(({ setCode, collectorNumber }) => ({ set: setCode, collector_number: collectorNumber })),
-      }),
-    })
-    if (!response.ok) continue
+  for (const printing of printings) {
+    if (!printing.setCode.trim() || !printing.collectorNumber.trim()) continue
+    const key = printingKey(printing.setCode, printing.collectorNumber)
+    if (result.has(key) || missing.has(key)) continue
 
-    const data = await response.json()
-    for (const card of (data.data ?? []) as ScryfallCard[]) {
-      cacheCard(card)
-      result.set(`${card.set.toLowerCase()}/${card.collector_number.toLowerCase()}`, card)
+    const cachedId = readCache<string>(printingIdCacheKey(key))
+    const cached = cachedId && readCache<ScryfallCard>(cardIdKey(cachedId))
+    if (cached) result.set(key, cached)
+    else missing.set(key, printing)
+  }
+
+  const entries = [...missing.entries()]
+  for (let start = 0; start < entries.length; start += BATCH_SIZE) {
+    const batch = entries.slice(start, start + BATCH_SIZE)
+    const batchKey = JSON.stringify(batch.map(([key]) => key).sort())
+    let request = inFlightPrintingBatches.get(batchKey)
+    if (!request) {
+      request = fetchPrintingBatch(batch.map(([, printing]) => printing))
+      inFlightPrintingBatches.set(batchKey, request)
+    }
+    try {
+      for (const card of await request) {
+        result.set(printingKey(card.set, card.collector_number), card)
+      }
+    } finally {
+      if (inFlightPrintingBatches.get(batchKey) === request) inFlightPrintingBatches.delete(batchKey)
     }
 
-    if (start + BATCH_SIZE < unique.length) await sleep(DELAY_MS)
+    if (start + BATCH_SIZE < entries.length) await sleep(DELAY_MS)
   }
 
   return result
+}
+
+export function deckCardMetadataKey({ name, setCode, collectorNumber }: DeckCardReference) {
+  const normalizedName = name.trim().toLowerCase()
+  return setCode && collectorNumber
+    ? `printing:${printingKey(setCode, collectorNumber)}:${normalizedName}`
+    : `name:${normalizedName}`
+}
+
+export async function lookupDeckCardMetadata(cards: DeckCardReference[]) {
+  const exactPrintings = await lookupCardsByPrinting(cards.flatMap(({ setCode, collectorNumber }) =>
+    setCode && collectorNumber ? [{ setCode, collectorNumber }] : []
+  ))
+  const metadata = new Map<string, ScryfallCard>()
+  const namesToResolve = new Map<string, string>()
+  for (const card of cards) {
+    const { setCode, collectorNumber, name } = card
+    const key = deckCardMetadataKey(card)
+    const exact = setCode && collectorNumber ? exactPrintings.get(printingKey(setCode, collectorNumber)) : undefined
+    if (exact) metadata.set(key, exact)
+    else namesToResolve.set(key, name)
+  }
+
+  const namedCards = await lookupCardsByName([...namesToResolve.values()])
+  for (const [key, name] of namesToResolve) {
+    const named = namedCards.get(name.trim().toLowerCase())
+    if (named) metadata.set(key, named)
+  }
+  return metadata
 }
 
 // ---------------------------------------------------------------------------

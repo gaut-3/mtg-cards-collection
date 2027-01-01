@@ -3,7 +3,8 @@ import { Check, Copy, KeyRound, Loader2, Settings as SettingsIcon, Trash2 } from
 import { useAuthContext } from '../components/shared/AuthContext'
 import { useChatGptToken } from '../hooks/useChatGptToken'
 
-const ENDPOINT = 'https://europe-west6-mtg-cards-56fbc.cloudfunctions.net/chatgptContext'
+const MCP_ENDPOINT = 'https://mtg-cards-56fbc.web.app/mtg-mcp'
+const LEGACY_ENDPOINT = 'https://europe-west6-mtg-cards-56fbc.cloudfunctions.net/chatgptContext'
 
 const OPENAPI_SCHEMA = `openapi: 3.1.0
 info:
@@ -135,7 +136,7 @@ export default function Settings() {
               ChatGPT Access Token
             </h2>
             <p className="text-gray-500 text-sm mt-1">
-              Generate a private bearer token for a Custom GPT action. The raw token is shown only once.
+              Generate a private token to authorize read-only access to your cards and decks. The token is shown only once.
             </p>
           </div>
           {loading && <Loader2 className="w-4 h-4 animate-spin text-violet-400" />}
@@ -186,11 +187,11 @@ export default function Settings() {
         )}
 
         <div className="space-y-2">
-          <label className="block text-xs text-gray-500">Endpoint</label>
+          <p className="text-xs text-gray-500">MCP server URL</p>
           <div className="flex gap-2">
-            <code className="flex-1 bg-gray-950 border border-gray-800 rounded-lg px-3 py-2 text-xs text-gray-300 break-all">{ENDPOINT}</code>
+            <code className="flex-1 bg-gray-950 border border-gray-800 rounded-lg px-3 py-2 text-xs text-gray-300 break-all">{MCP_ENDPOINT}</code>
             <button
-              onClick={() => copy('endpoint', ENDPOINT)}
+              onClick={() => copy('endpoint', MCP_ENDPOINT)}
               className="flex items-center gap-1.5 bg-gray-800 hover:bg-gray-700 text-gray-200 px-3 py-2 rounded-lg text-xs transition"
             >
               {copied === 'endpoint' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
@@ -201,39 +202,44 @@ export default function Settings() {
       </div>
 
       <div className="bg-gray-900 border border-gray-800 rounded-xl p-5 mb-6">
-        <h2 className="text-white font-semibold mb-3">Add This To A ChatGPT Action</h2>
+        <h2 className="text-white font-semibold mb-3">Connect to ChatGPT</h2>
         <ol className="list-decimal list-inside space-y-2 text-sm text-gray-400">
-          <li>In ChatGPT, open your custom GPT and go to Configure.</li>
-          <li>Open Actions, then choose Create new action.</li>
-          <li>Set Authentication to API Key.</li>
-          <li>Set Auth Type to Bearer.</li>
-          <li>Paste only your generated token as the API key. Do not include the word Bearer.</li>
-          <li>Copy the schema below and paste it into the action schema editor.</li>
-          <li>Test the action with include set to collection and limit set to 20.</li>
+          <li>
+            Open <a href="https://chatgpt.com/plugins" target="_blank" rel="noopener noreferrer" className="text-violet-300 underline">ChatGPT Plugins</a>, then choose <strong>+ → Add custom MCP server</strong>.
+          </li>
+          <li>Name it MTG Hub, enter the MCP server URL above, select <strong>OAuth</strong>, and choose <strong>Create as a plugin</strong>.</li>
+          <li>When prompted to connect, enter your access token on the MTG Hub authorization page and approve read-only access.</li>
+          <li>Install the plugin, select it with <strong>@</strong> in a new chat, and ask “List my saved decks.”</li>
         </ol>
         <p className="text-xs text-gray-500 mt-3">
-          The action should call /chatgptContext. The token generation and revoke endpoints are only used by this app.
+          Custom MCP access depends on your ChatGPT account or workspace. An existing skills-only plugin needs the MCP app added to it to access live data.
         </p>
       </div>
 
-      <div className="bg-gray-900 border border-gray-800 rounded-xl p-5">
-        <div className="flex items-center justify-between gap-3 mb-3">
-          <div>
-            <h2 className="text-white font-semibold">Custom GPT Action Schema</h2>
-            <p className="text-gray-500 text-sm">Use bearer auth in ChatGPT and paste your generated token there.</p>
-          </div>
-          <button
-            onClick={() => copy('schema', OPENAPI_SCHEMA)}
-            className="flex items-center gap-1.5 bg-gray-800 hover:bg-gray-700 text-gray-200 px-3 py-2 rounded-lg text-xs transition"
-          >
-            {copied === 'schema' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-            {copied === 'schema' ? 'Copied' : 'Copy Schema'}
-          </button>
+      <details className="bg-gray-900 border border-gray-800 rounded-xl p-5">
+        <summary className="cursor-pointer text-white font-semibold">Legacy Custom GPT Action</summary>
+        <p className="text-gray-400 text-sm mt-3">
+          For existing Custom GPT Actions, use API Key authentication with the Bearer type and enter the raw access token.
+        </p>
+        <div className="flex flex-wrap gap-2 my-3">
+          {[
+            { id: 'legacy-endpoint', label: 'Copy REST endpoint', value: LEGACY_ENDPOINT },
+            { id: 'schema', label: 'Copy schema', value: OPENAPI_SCHEMA },
+          ].map(({ id, label, value }) => (
+            <button
+              key={id}
+              onClick={() => copy(id, value)}
+              className="flex items-center gap-1.5 bg-gray-800 hover:bg-gray-700 text-gray-200 px-3 py-2 rounded-lg text-xs transition"
+            >
+              {copied === id ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              {copied === id ? 'Copied' : label}
+            </button>
+          ))}
         </div>
         <pre className="bg-gray-950 border border-gray-800 rounded-lg p-3 overflow-x-auto text-xs text-gray-300">
           {OPENAPI_SCHEMA}
         </pre>
-      </div>
+      </details>
     </div>
   )
 }

@@ -1,18 +1,20 @@
+import { lazy } from 'react'
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import { AuthProvider } from './components/shared/AuthContext'
 import { ProtectedRoute } from './components/shared/ProtectedRoute'
 import { Layout } from './components/shared/Layout'
 import Login from './pages/Login'
 import Register from './pages/Register'
-import Collection from './pages/Collection'
-import Dashboard from './pages/Dashboard'
-import DeckAnalyzer from './pages/Decks'
-import Wishlist from './pages/Wishlist'
-import MyDecks from './pages/MyDecks'
-import Mosaic from './pages/Mosaic'
-import Upload from './pages/Upload'
-import Builder from './pages/Builder' // DECK BUILDER — remove this line to disable feature
-import Settings from './pages/Settings'
+
+const Collection = lazy(() => import('./pages/Collection'))
+const Dashboard = lazy(() => import('./pages/Dashboard'))
+const DeckAnalyzer = lazy(() => import('./pages/Decks'))
+const Wishlist = lazy(() => import('./pages/Wishlist'))
+const MyDecks = lazy(() => import('./pages/MyDecks'))
+const Mosaic = lazy(() => import('./pages/Mosaic'))
+const Upload = lazy(() => import('./pages/Upload'))
+const Builder = lazy(() => import('./pages/Builder')) // DECK BUILDER — remove to disable
+const Settings = lazy(() => import('./pages/Settings'))
 
 export default function App() {
   return (

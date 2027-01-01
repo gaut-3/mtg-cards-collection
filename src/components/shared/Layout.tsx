@@ -1,3 +1,4 @@
+import { Suspense } from 'react'
 import { Outlet } from 'react-router-dom'
 import { Navbar } from './Navbar'
 
@@ -8,7 +9,9 @@ export function Layout() {
       <Navbar />
       <main className="min-w-0 flex-1">
         <div className="mx-auto min-h-screen w-full max-w-[1600px] px-4 py-5 sm:px-6 sm:py-8 xl:px-10">
-          <Outlet />
+          <Suspense fallback={<p role="status" className="py-16 text-center text-sm text-slate-400">Loading page…</p>}>
+            <Outlet />
+          </Suspense>
         </div>
       </main>
     </div>

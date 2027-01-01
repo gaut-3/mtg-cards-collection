@@ -1,50 +1,12 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { collection, deleteDoc, doc, getDocs, setDoc } from 'firebase/firestore'
-import { db } from '../lib/firebase'
+import { db } from '../lib/firestore'
+import { readAccountList, updateAccountList, writeAccountList } from '../lib/accountCache'
 import { parseManaBoxDeck } from '../lib/deckMatcher'
-import { lookupCardsByName, lookupCardsByPrinting } from '../lib/scryfallClient'
+import { deckCardMetadataKey, lookupDeckCardMetadata } from '../lib/scryfallClient'
 import type { SavedDeck } from '../types/savedDeck'
 
 const DECKS_CACHE_KEY = 'mtg-hub-decks'
-const DECKS_CACHE_META_KEY = 'mtg-hub-decks-meta'
-const LEGACY_CACHE_KEY = 'mtg-hub-moxfield-decks'
-const CACHE_TTL_MS = 24 * 60 * 60 * 1000
-
-function cacheIsFresh() {
-  try {
-    const raw = localStorage.getItem(DECKS_CACHE_META_KEY)
-    if (!raw) return false
-    const data = JSON.parse(raw) as { savedAt?: number }
-    return typeof data.savedAt === 'number' && Date.now() - data.savedAt < CACHE_TTL_MS
-  } catch {
-    return false
-  }
-}
-
-function readCachedDecks(): SavedDeck[] {
-  try {
-    const decksCache = localStorage.getItem(DECKS_CACHE_KEY)
-    if (decksCache) return JSON.parse(decksCache) as SavedDeck[]
-    const legacyCache = localStorage.getItem(LEGACY_CACHE_KEY)
-    if (!legacyCache) return []
-    return (JSON.parse(legacyCache) as SavedDeck[]).map((deck) => ({
-      ...deck,
-      moxfieldUrl: deck.moxfieldUrl ?? deck.publicUrl,
-      legacyMoxfield: true,
-    }))
-  } catch {
-    return []
-  }
-}
-
-function saveCachedDecks(decks: SavedDeck[]) {
-  try {
-    localStorage.setItem(DECKS_CACHE_KEY, JSON.stringify(decks))
-    localStorage.setItem(DECKS_CACHE_META_KEY, JSON.stringify({ savedAt: Date.now(), count: decks.length }))
-  } catch {
-    // Storage is an optimization; Firestore remains the source of truth.
-  }
-}
 
 function mergeDecks(primary: SavedDeck[], legacy: SavedDeck[]) {
   const byId = new Map<string, SavedDeck>()
@@ -89,20 +51,9 @@ async function buildDeck({
     throw new Error('Could not find any cards. Paste a ManaBox deck export with lines like “1 Sol Ring (CMM) 396”.')
   }
 
-  const [exactPrintings, namedCards] = await Promise.all([
-    lookupCardsByPrinting(parsedCards.flatMap((card) =>
-      card.setCode && card.collectorNumber
-        ? [{ setCode: card.setCode, collectorNumber: card.collectorNumber }]
-        : []
-    )),
-    lookupCardsByName(parsedCards.map((card) => card.name)),
-  ])
-
+  const metadata = await lookupDeckCardMetadata(parsedCards)
   const cards = parsedCards.map((card) => {
-    const exact = card.setCode && card.collectorNumber
-      ? exactPrintings.get(`${card.setCode.toLowerCase()}/${card.collectorNumber.toLowerCase()}`)
-      : undefined
-    const scryfall = exact ?? namedCards.get(card.name.toLowerCase())
+    const scryfall = metadata.get(deckCardMetadataKey(card))
     return {
       ...card,
       setCode: card.setCode ?? scryfall?.set,
@@ -142,20 +93,30 @@ export function useDecks(uid: string | null) {
   const [loading, setLoading] = useState(false)
   const [syncing, setSyncing] = useState(false)
   const [error, setError] = useState('')
+  const loadVersion = useRef(0)
 
   const load = useCallback(async (force = false) => {
-    const cached = readCachedDecks()
-    if (cached.length > 0) setDecks(cached)
-    if (!uid) return
-    if (!force && cached.length > 0 && cacheIsFresh()) return
+    const version = ++loadVersion.current
+    setError('')
+    if (!uid) {
+      setDecks([])
+      setLoading(false)
+      return
+    }
+    const cached = readAccountList<SavedDeck>(DECKS_CACHE_KEY, uid)
+    if (cached) setDecks(cached.value)
+    if (!force && cached?.fresh) {
+      setLoading(false)
+      return
+    }
 
     setLoading(true)
-    setError('')
     try {
       const [current, legacy] = await Promise.all([
         getDocs(collection(db, 'users', uid, 'decks')),
         getDocs(collection(db, 'users', uid, 'moxfieldDecks')),
       ])
+      if (version !== loadVersion.current) return
       const currentDecks = current.docs.map((snapshot) => ({
         ...(snapshot.data() as SavedDeck),
         id: snapshot.id,
@@ -166,15 +127,20 @@ export function useDecks(uid: string | null) {
       })
       const loaded = mergeDecks(currentDecks, legacyDecks)
       setDecks(loaded)
-      saveCachedDecks(loaded)
+      writeAccountList(DECKS_CACHE_KEY, uid, loaded)
     } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : 'Could not load decks.')
+      if (version === loadVersion.current) {
+        setError(loadError instanceof Error ? loadError.message : 'Could not load decks.')
+      }
     } finally {
-      setLoading(false)
+      if (version === loadVersion.current) setLoading(false)
     }
   }, [uid])
 
-  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    void load()
+    return () => { loadVersion.current += 1 }
+  }, [load])
 
   const importFromText = useCallback(async ({
     name,
@@ -194,11 +160,9 @@ export function useDecks(uid: string | null) {
       const id = `deck-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
       const deck = await buildDeck({ id, name, deckText, format, moxfieldUrl })
       await setDoc(doc(db, 'users', uid, 'decks', deck.id), stripUndefined(deck))
-      setDecks((previous) => {
-        const updated = mergeDecks([deck, ...previous.filter((item) => item.id !== deck.id)], [])
-        saveCachedDecks(updated)
-        return updated
-      })
+      const insert = (previous: SavedDeck[]) => mergeDecks([deck, ...previous.filter((item) => item.id !== deck.id)], [])
+      setDecks(insert)
+      updateAccountList(DECKS_CACHE_KEY, uid, insert)
       return deck
     } catch (importError) {
       setError(importError instanceof Error ? importError.message : 'Could not import deck.')
@@ -220,11 +184,9 @@ export function useDecks(uid: string | null) {
     try {
       const updated = await buildDeck({ id: deckId, ...data })
       await setDoc(doc(db, 'users', uid, 'decks', deckId), stripUndefined(updated))
-      setDecks((previous) => {
-        const next = previous.map((deck) => deck.id === deckId ? updated : deck)
-        saveCachedDecks(next)
-        return next
-      })
+      const replace = (previous: SavedDeck[]) => previous.map((deck) => deck.id === deckId ? updated : deck)
+      setDecks(replace)
+      updateAccountList(DECKS_CACHE_KEY, uid, replace)
       return true
     } catch (updateError) {
       setError(updateError instanceof Error ? updateError.message : 'Could not update deck.')
@@ -243,11 +205,9 @@ export function useDecks(uid: string | null) {
         deleteDoc(doc(db, 'users', uid, 'decks', deckId)),
         deleteDoc(doc(db, 'users', uid, 'moxfieldDecks', deckId)),
       ])
-      setDecks((previous) => {
-        const next = previous.filter((deck) => deck.id !== deckId)
-        saveCachedDecks(next)
-        return next
-      })
+      const removeItem = (previous: SavedDeck[]) => previous.filter((deck) => deck.id !== deckId)
+      setDecks(removeItem)
+      updateAccountList(DECKS_CACHE_KEY, uid, removeItem)
       return true
     } catch (deleteError) {
       setError(deleteError instanceof Error ? deleteError.message : 'Could not delete deck.')

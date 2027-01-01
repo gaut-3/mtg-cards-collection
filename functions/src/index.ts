@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'crypto'
 import { initializeApp } from 'firebase-admin/app'
-import { getFirestore, FieldValue } from 'firebase-admin/firestore'
+import { AggregateField, FieldPath, FieldValue, getFirestore } from 'firebase-admin/firestore'
 import { onRequest } from 'firebase-functions/v2/https'
 import { HttpsError, onCall } from 'firebase-functions/v2/https'
 import { createMtgMcpHandler, readMcpDecks, type Store } from './mtgMcp.js'
@@ -263,6 +263,22 @@ const mcpStore: Store = {
   async cards(uid) {
     const snap = await db.collection(`users/${uid}/cards`).get()
     return snap.docs.map(doc => ({ id: doc.id, data: doc.data() }))
+  },
+  async cardPage(uid, { limit, offset, cursor }) {
+    const cards = db.collection(`users/${uid}/cards`)
+    const ordered = cards.orderBy(FieldPath.documentId())
+    const page = cursor ? ordered.startAfter(cursor) : ordered.offset(Math.min(offset, 2_147_483_647))
+    // Count separately so older rows without a quantity are still included.
+    const [pageSnapshot, count, sum] = await Promise.all([
+      page.limit(limit).get(),
+      cards.count().get(),
+      cards.aggregate({ totalCopies: AggregateField.sum('quantity') }).get(),
+    ])
+    return {
+      documents: pageSnapshot.docs.map(doc => ({ id: doc.id, data: doc.data() })),
+      totalRows: count.data().count,
+      totalCopies: sum.data().totalCopies,
+    }
   },
   async decks(uid) {
     return readMcpDecks(async collection => {

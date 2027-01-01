@@ -11,12 +11,22 @@ function fixture(uris=[redirect]) {
   let time=1000000
   const cards={a:[{id:'1',data:{name:'Edgar Markov',quantity:1,binderName:'Vampires'}},{id:'2',data:{name:'Elvish Mystic',quantity:2,binderName:'Green'}}],b:[{id:'1',data:{name:'Black Lotus',quantity:1}}]}
   const decks={a:[{id:'1',data:{name:'Vampires',cards:[{name:'Edgar Markov',quantity:1,board:'commander',setCode:'INR',collectorNumber:'428'}]}}],b:[{id:'2',data:{name:'Other',cards:[]}}]}
+  const cardReads = { searches: 0, pages: [] }
   const store={
     async put(kind,key,data){docs.set(kind+':'+key,structuredClone(data))},
     async get(kind,key){return docs.get(kind+':'+key)??null},
     async take(kind,key,valid){const k=kind+':'+key;const d=docs.get(k);if(!d||!valid(d))return null;docs.delete(k);return d},
     async parent(key){return parents.get(key)??null},
-    async cards(uid){return cards[uid]??[]},
+    async cards(uid){cardReads.searches++;return cards[uid]??[]},
+    async cardPage(uid, { cursor, offset, limit }) {
+      cardReads.pages.push({ uid, cursor, offset, limit })
+      const all = cards[uid] ?? []
+      return {
+        documents: all.filter(doc => doc.id > cursor).slice(offset, offset + limit),
+        totalRows: all.length,
+        totalCopies: all.reduce((sum, doc) => sum + (doc.data.quantity ?? 0), 0),
+      }
+    },
     async decks(uid){return decks[uid]??[]},
     async deck(uid,id){return (decks[uid]??[]).find(d=>d.id===id)??null}
   }
@@ -46,7 +56,7 @@ function fixture(uris=[redirect]) {
   async function exchange(clientId,code,verifier,overrides={}) {
     return request('POST','/mtg-oauth/token',{body:{grant_type:'authorization_code',client_id:clientId,code,code_verifier:verifier,redirect_uri:redirect,resource:RESOURCE,...overrides}})
   }
-  return {request,rpc,register,start,authorize,exchange,docs,parents,advance:ms=>time+=ms}
+  return {request,rpc,register,start,authorize,exchange,docs,parents,cardReads,advance:ms=>time+=ms}
 }
 test('anonymous discovery lists read-only tools; data calls require scoped auth',async()=>{
   const f=fixture()
@@ -93,6 +103,23 @@ test('valid bearer token authorizes OAuth; reads only that account and paginates
   const page=await f.rpc('tools/call',{name:'search_collection',arguments:{limit:1}},access)
   assert.equal(page.body.result.structuredContent.nextOffset,1)
   assert.equal(page.body.result.structuredContent.totalCopies,3)
+  const cursor = page.body.result.structuredContent.nextCursor
+  assert.equal(cursor, '1')
+  const next = await f.rpc('tools/call', { name: 'search_collection', arguments: { limit: 1, cursor } }, access)
+  assert.equal(next.body.result.structuredContent.cards[0].name, 'Elvish Mystic')
+  assert.equal(next.body.result.structuredContent.nextCursor, null)
+  const offsetPage = await f.rpc('tools/call', { name: 'search_collection', arguments: { limit: 1, offset: 1 } }, access)
+  assert.equal(offsetPage.body.result.structuredContent.cards[0].name, 'Elvish Mystic')
+  assert.deepEqual(f.cardReads, {
+    searches: 1,
+    pages: [
+      { uid: 'a', cursor: '', offset: 0, limit: 2 },
+      { uid: 'a', cursor: '1', offset: 0, limit: 2 },
+      { uid: 'a', cursor: '', offset: 1, limit: 2 },
+    ],
+  })
+  const invalid = await f.rpc('tools/call', { name: 'search_collection', arguments: { cursor, search: 'Edgar' } }, access)
+  assert.equal(invalid.body.result.isError, true)
   const absent=await f.rpc('tools/call',{name:'search_collection',arguments:{search:'Black Lotus'}},access)
   assert.equal(absent.body.result.structuredContent.totalRows,0)
   const d=await f.rpc('tools/call',{name:'get_deck',arguments:{deckId:'1'}},access)

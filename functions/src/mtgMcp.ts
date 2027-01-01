@@ -17,6 +17,8 @@ type AuthRequest = { clientId: string; redirectUri: string; state: string; chall
 type AuthCode = AuthRequest & { uid: string; parentHash: string }
 type Credential = { uid: string; enabled: boolean }
 type Document = { id: string; data: Json }
+type CardPageOptions = { limit: number; offset: number; cursor: string }
+type CardPage = { documents: Document[]; totalRows: number; totalCopies: number }
 
 // Match My Decks: a saved deck supersedes the legacy import with the same ID.
 export async function readMcpDecks(
@@ -34,6 +36,7 @@ export interface Store {
   take(kind: string, hash: string, valid: (data: Json) => boolean): Promise<Json | null>
   parent(hash: string): Promise<Credential | null>
   cards(uid: string): Promise<Document[]>
+  cardPage(uid: string, options: CardPageOptions): Promise<CardPage>
   decks(uid: string): Promise<Document[]>
   deck(uid: string, id: string): Promise<Document | null>
 }
@@ -89,7 +92,12 @@ function page(res: Response, status: number, message: string, formNonce?: string
 
 const collectionSchema = {
   type: 'object', additionalProperties: false,
-  properties: { search: { type: 'string', description: 'Card name, type, binder, or set. Omit to browse all.' }, limit: { type: 'integer', minimum: 1, maximum: 100, default: 100 }, offset: { type: 'integer', minimum: 0, default: 0 } }
+  properties: {
+    search: { type: 'string', description: 'Card name, type, binder, or set. Omit to browse all.' },
+    limit: { type: 'integer', minimum: 1, maximum: 100, default: 100 },
+    offset: { type: 'integer', minimum: 0, default: 0, description: 'Use nextOffset to continue a search.' },
+    cursor: { type: 'string', description: 'Use nextCursor from an earlier unfiltered page. Omit search and offset when using a cursor.' },
+  },
 }
 const deckSchema = { type: 'object', additionalProperties: false, properties: { deckId: {type:'string',description:'Exact id returned by list_decks.'} }, required: ['deckId'] }
 const listDeckSchema = { type:'object',additionalProperties:false,properties:{search:{type:'string',description:'Optional deck or card name filter.'}} }
@@ -98,7 +106,7 @@ const tool = (name: string, title: string, description: string, inputSchema: Jso
   securitySchemes: READ_METADATA, _meta:{ securitySchemes: READ_METADATA }
 })
 const TOOLS = [
-  tool('search_collection', 'Search collection', 'Read the current MTG Hub inventory. Filter by card name, type, binder or set; quantities, printing, color identity and binder are returned. Paginate using nextOffset until null. Totals are matches, not necessarily unallocated copies.', collectionSchema),
+  tool('search_collection', 'Search collection', 'Read the current MTG Hub inventory by card name, type, binder or set. Follow nextCursor when browsing or nextOffset when searching, until that value is null. Totals count collection matches; the tool does not track deck allocations.', collectionSchema),
   tool('list_decks', 'List decks', 'List MTG Hub saved decks and legacy imports with IDs, commanders and card row counts. Search by deck or card name. Does not include complete card lists.', listDeckSchema),
   tool('get_deck', 'Get deck', 'Read the complete saved or legacy MTG Hub deck for an id from list_decks, including card quantities, boards and printing details.', deckSchema),
 ]
@@ -176,12 +184,47 @@ export function createMtgMcpHandler(store: Store, opts: Options = {}) {
 
   async function execute(name: string, args: Json, uid: string) {
     if (name === 'search_collection') {
+      const source = 'MTG Hub live collection'
       const search = text(args.search).trim().toLowerCase().slice(0,256)
       const offset = number(args.offset,0,Number.MAX_SAFE_INTEGER), limit = Math.max(1,number(args.limit,100,100))
+      const cursor = text(args.cursor)
+      if (args.cursor !== undefined && (
+        search || offset > 0 || !cursor || cursor.includes('/') ||
+        cursor === '.' || cursor === '..' || Buffer.byteLength(cursor) > 1500
+      )) {
+        return failed('Use the nextCursor from an unfiltered page without a search or offset.')
+      }
+
+      if (!search) {
+        const page = await store.cardPage(uid, { cursor, offset, limit: limit + 1 })
+        const documents = page.documents.slice(0, limit)
+        const hasMore = page.documents.length > limit
+        return result({
+          source,
+          search,
+          totalRows: page.totalRows,
+          totalCopies: page.totalCopies,
+          offset: cursor ? null : offset,
+          nextOffset: hasMore && !cursor ? offset + limit : null,
+          nextCursor: hasMore ? documents[documents.length - 1].id : null,
+          cards: documents.map(({ data }) => card(data)),
+        })
+      }
+
       const all = (await store.cards(uid)).sort((a,b)=>a.id.localeCompare(b.id))
-      const records = all.map(d=>card(d.data)).filter(c=>!search || [c.name,c.typeLine,c.binderName,c.setName].some(v=>matches(v,search)))
-      const matchesCopies = records.reduce((sum,c)=>sum+(typeof c.quantity==='number'?c.quantity:0),0)
-      return result({source:'MTG Hub live collection',search,totalRows:records.length,totalCopies:matchesCopies,offset,nextOffset:offset+limit<records.length?offset+limit:null,cards:records.slice(offset,offset+limit)})
+      const records = all.map(({ data }) => card(data))
+        .filter(c => [c.name, c.typeLine, c.binderName, c.setName].some(v => matches(v, search)))
+      const matchesCopies = records.reduce((sum, c) => sum + (typeof c.quantity === 'number' ? c.quantity : 0), 0)
+      return result({
+        source,
+        search,
+        totalRows: records.length,
+        totalCopies: matchesCopies,
+        offset,
+        nextOffset: offset + limit < records.length ? offset + limit : null,
+        nextCursor: null,
+        cards: records.slice(offset, offset + limit),
+      })
     }
     if (name === 'list_decks') {
       const search = text(args.search).trim().toLowerCase().slice(0,256)

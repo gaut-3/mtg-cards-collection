@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import {
   collection,
   doc,
@@ -9,39 +9,15 @@ import {
   query,
   orderBy,
 } from 'firebase/firestore'
-import { db } from '../lib/firebase'
+import { db } from '../lib/firestore'
+import { readAccountList, updateAccountList, writeAccountList } from '../lib/accountCache'
 import { clearCollectionCache, readCollectionCache, removeLegacyCollectionCache, writeCollectionCache } from '../lib/collectionCache'
 import type { EnrichedCard } from '../types/scryfall'
 import type { PriceSnapshot } from '../types/deck'
 
 const WISHLISTS_CACHE_KEY = 'mtg-hub-wishlists'
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000
-
-function cacheIsFresh(key: string) {
-  try {
-    const raw = localStorage.getItem(key)
-    if (!raw) return false
-    const data = JSON.parse(raw) as { savedAt?: number }
-    return typeof data.savedAt === 'number' && Date.now() - data.savedAt < CACHE_TTL_MS
-  } catch {
-    return false
-  }
-}
-
-function writeCache<T>(key: string, value: T) {
-  localStorage.setItem(key, JSON.stringify({ savedAt: Date.now(), value }))
-}
-
-function readCache<T>(key: string): T | null {
-  try {
-    const raw = localStorage.getItem(key)
-    if (!raw) return null
-    const parsed = JSON.parse(raw)
-    return 'value' in parsed ? parsed.value as T : parsed as T
-  } catch {
-    return null
-  }
-}
+type Wishlist = { id: string; name: string; deckText: string; createdAt: string }
 
 // Firestore rejects undefined values — strip them recursively before writing
 function stripUndefined<T extends object>(obj: T): T {
@@ -202,19 +178,20 @@ export function usePriceHistory(uid: string | null) {
 }
 
 export function useWishlists(uid: string | null) {
-  const [wishlists, setWishlists] = useState<
-    Array<{ id: string; name: string; deckText: string; createdAt: string }>
-  >([])
+  const [wishlists, setWishlists] = useState<Wishlist[]>([])
   const [loading, setLoading] = useState(true)
+  const loadVersion = useRef(0)
 
   const load = useCallback(async (force = false) => {
-    const cached = readCache<Array<{ id: string; name: string; deckText: string; createdAt: string }>>(WISHLISTS_CACHE_KEY)
-    if (cached) setWishlists(cached)
+    const version = ++loadVersion.current
     if (!uid) {
+      setWishlists([])
       setLoading(false)
       return
     }
-    if (!force && cached && cacheIsFresh(WISHLISTS_CACHE_KEY)) {
+    const cached = readAccountList<Wishlist>(WISHLISTS_CACHE_KEY, uid)
+    if (cached) setWishlists(cached.value)
+    if (!force && cached?.fresh) {
       setLoading(false)
       return
     }
@@ -222,15 +199,21 @@ export function useWishlists(uid: string | null) {
     setLoading(true)
     try {
       const snap = await getDocs(collection(db, 'users', uid, 'wishlists'))
-      const loaded = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }))
+      if (version !== loadVersion.current) return
+      const loaded = snap.docs.map((d) => ({ ...(d.data() as Omit<Wishlist, 'id'>), id: d.id }))
       setWishlists(loaded)
-      writeCache(WISHLISTS_CACHE_KEY, loaded)
+      writeAccountList(WISHLISTS_CACHE_KEY, uid, loaded)
+    } catch (error) {
+      if (version === loadVersion.current) console.warn('Could not load wishlists.', error)
     } finally {
-      setLoading(false)
+      if (version === loadVersion.current) setLoading(false)
     }
   }, [uid])
 
-  useEffect(() => { load() }, [load])
+  useEffect(() => {
+    void load()
+    return () => { loadVersion.current += 1 }
+  }, [load])
 
   const save = useCallback(
     async (name: string, deckText: string) => {
@@ -238,11 +221,9 @@ export function useWishlists(uid: string | null) {
       const id = Date.now().toString()
       const data = { name, deckText, createdAt: new Date().toISOString() }
       await setDoc(doc(db, 'users', uid, 'wishlists', id), data)
-      setWishlists((prev) => {
-        const next = [...prev, { id, ...data }]
-        writeCache(WISHLISTS_CACHE_KEY, next)
-        return next
-      })
+      const append = (previous: Wishlist[]) => [...previous, { id, ...data }]
+      setWishlists(append)
+      updateAccountList(WISHLISTS_CACHE_KEY, uid, append)
     },
     [uid]
   )
@@ -255,11 +236,10 @@ export function useWishlists(uid: string | null) {
         { name, deckText },
         { merge: true }
       )
-      setWishlists((prev) => {
-        const next = prev.map((wishlist) => wishlist.id === id ? { ...wishlist, name, deckText } : wishlist)
-        writeCache(WISHLISTS_CACHE_KEY, next)
-        return next
-      })
+      const replace = (previous: Wishlist[]) =>
+        previous.map((wishlist) => wishlist.id === id ? { ...wishlist, name, deckText } : wishlist)
+      setWishlists(replace)
+      updateAccountList(WISHLISTS_CACHE_KEY, uid, replace)
     },
     [uid]
   )
@@ -268,11 +248,9 @@ export function useWishlists(uid: string | null) {
     async (id: string) => {
       if (!uid) return
       await deleteDoc(doc(db, 'users', uid, 'wishlists', id))
-      setWishlists((prev) => {
-        const next = prev.filter((wishlist) => wishlist.id !== id)
-        writeCache(WISHLISTS_CACHE_KEY, next)
-        return next
-      })
+      const removeItem = (previous: Wishlist[]) => previous.filter((wishlist) => wishlist.id !== id)
+      setWishlists(removeItem)
+      updateAccountList(WISHLISTS_CACHE_KEY, uid, removeItem)
     },
     [uid]
   )

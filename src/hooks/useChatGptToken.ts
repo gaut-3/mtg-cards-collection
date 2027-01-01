@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { doc, getDoc } from 'firebase/firestore'
 import { getFunctions, httpsCallable } from 'firebase/functions'
-import { app, db } from '../lib/firebase'
+import { app } from '../lib/firebase'
+import { db } from '../lib/firestore'
 
 interface ChatGptSettings {
   enabled: boolean
