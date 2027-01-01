@@ -1,3 +1,4 @@
+import { mergeInventoryLots } from './inventory.ts'
 import type { ScryfallCard, EnrichedCard } from '../types/scryfall'
 import type { ManaBoxCard } from '../types/manabox'
 import type { ScryfallPrinting } from '../types/deck'
@@ -116,17 +117,14 @@ export async function enrichCollection(
   manaboxCards: ManaBoxCard[],
   onProgress?: (done: number, total: number) => void
 ): Promise<EnrichedCard[]> {
-  const idToManabox = new Map<string, ManaBoxCard>()
-  for (const card of manaboxCards) {
-    const existing = idToManabox.get(card.scryfallId)
-    if (existing) {
-      existing.quantity += card.quantity
-    } else {
-      idToManabox.set(card.scryfallId, { ...card })
-    }
+  const byPrinting = new Map<string, ManaBoxCard[]>()
+  for (const card of mergeInventoryLots(manaboxCards)) {
+    const lots = byPrinting.get(card.scryfallId) ?? []
+    lots.push(card)
+    byPrinting.set(card.scryfallId, lots)
   }
 
-  const uniqueIds = Array.from(idToManabox.keys())
+  const uniqueIds = [...byPrinting.keys()]
   const batches: string[][] = []
   for (let i = 0; i < uniqueIds.length; i += BATCH_SIZE) {
     batches.push(uniqueIds.slice(i, i + BATCH_SIZE))
@@ -137,15 +135,16 @@ export async function enrichCollection(
 
   for (const batch of batches) {
     const scryfallCards = await fetchCardsBatch(batch)
-    for (const sc of scryfallCards) {
-      const mb = idToManabox.get(sc.id)
-      if (!mb) continue
+    const metadata = new Map(scryfallCards.map((sc) => [sc.id, sc]))
+    for (const id of batch) {
+      const sc = metadata.get(id)
+      if (!sc) throw new Error(`Could not fetch Scryfall data for ${byPrinting.get(id)![0].name} (${id}). No collection changes were saved. Please retry the import.`)
 
       const imageUris = sc.image_uris ?? sc.card_faces?.[0]?.image_uris ?? null
       const colors =
         sc.colors ?? sc.card_faces?.flatMap((f) => f.colors ?? []) ?? []
 
-      enriched.push({
+      for (const mb of byPrinting.get(id)!) enriched.push({
         scryfallId: sc.id,
         manaboxId: mb.manaboxId,
         binderName: mb.binderName,

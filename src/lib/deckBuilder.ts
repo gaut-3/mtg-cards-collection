@@ -130,14 +130,23 @@ function isSubset(cardIdentity: string[], commanderIdentity: string[]): boolean 
 // Commander detection
 // ---------------------------------------------------------------------------
 
+function uniqueByName(cards: EnrichedCard[]): EnrichedCard[] {
+  const unique = new Map<string, EnrichedCard>()
+  for (const card of cards) {
+    const key = card.name.toLowerCase()
+    if (!unique.has(key)) unique.set(key, card)
+  }
+  return [...unique.values()]
+}
+
 export function findCommanders(collection: EnrichedCard[]): EnrichedCard[] {
-  return collection.filter((card) => {
+  return uniqueByName(collection.filter((card) => {
     const isLegendaryCreature =
       card.typeLine.includes('Legendary') &&
       (card.typeLine.includes('Creature') || card.typeLine.includes('Planeswalker'))
     const isLegal = card.legalities['commander'] === 'legal'
     return isLegendaryCreature && isLegal
-  })
+  }))
 }
 
 // ---------------------------------------------------------------------------
@@ -148,15 +157,15 @@ function buildEligiblePool(
   commander: EnrichedCard,
   collection: EnrichedCard[]
 ): EnrichedCard[] {
-  return collection.filter((card) => {
-    if (card.scryfallId === commander.scryfallId) return false
+  return uniqueByName(collection.filter((card) => {
+    if (card.name.toLowerCase() === commander.name.toLowerCase()) return false
     if (card.legalities['commander'] !== 'legal') return false
     // Basic lands are always allowed — skip identity check for them
     const isBasic =
       card.typeLine.includes('Basic') && card.typeLine.includes('Land')
     if (isBasic) return false // we note basics separately, not included in owned pool
     return isSubset(card.colorIdentity, commander.colorIdentity)
-  })
+  }))
 }
 
 // ---------------------------------------------------------------------------
@@ -220,8 +229,8 @@ function buildSuggestedDeck(coverage: RoleCoverage): EnrichedCard[] {
   const deck: EnrichedCard[] = []
 
   const add = (card: EnrichedCard) => {
-    if (!selected.has(card.scryfallId)) {
-      selected.add(card.scryfallId)
+    if (!selected.has(card.name.toLowerCase())) {
+      selected.add(card.name.toLowerCase())
       deck.push(card)
     }
   }

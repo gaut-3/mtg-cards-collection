@@ -17,6 +17,7 @@ export default function Upload() {
   const [progress, setProgress] = useState({ done: 0, total: 0 })
   const [errorMsg, setErrorMsg] = useState('')
   const [dragging, setDragging] = useState(false)
+  const [imported, setImported] = useState({ rows: 0, copies: 0 })
   const [fileName, setFileName] = useState('')
   const fileRef = useRef<HTMLInputElement>(null)
 
@@ -41,6 +42,12 @@ export default function Upload() {
           return
         }
 
+        const copies = manaboxCards.reduce((sum, card) => sum + card.quantity, 0)
+        if (!window.confirm(`Replace the existing imported collection with ${copies.toLocaleString()} card copies from this full ManaBox export? Saved decks and wishlists will not be changed.`)) {
+          setStage('idle')
+          return
+        }
+
         setStage('enriching')
         setProgress({ done: 0, total: manaboxCards.length })
 
@@ -50,6 +57,7 @@ export default function Upload() {
 
         setStage('saving')
         await saveCollection(enriched)
+        setImported({ rows: enriched.length, copies: enriched.reduce((sum, card) => sum + card.quantity, 0) })
         setStage('done')
       } catch (e: any) {
         console.error(e)
@@ -82,7 +90,7 @@ export default function Upload() {
     <div className="max-w-lg mx-auto mt-8">
       <h1 className="text-2xl font-bold text-white mb-1">Import Collection</h1>
       <p className="text-gray-400 text-sm mb-8">
-        Export your collection from ManaBox (Settings → Export → CSV) then upload it here.
+        Export your full collection from ManaBox (Settings → Export → CSV) then upload it here. This replaces your existing imported collection, including cards no longer in the export.
       </p>
 
       {/* Drop zone */}
@@ -159,7 +167,7 @@ export default function Upload() {
           <CheckCircle className="w-12 h-12 text-green-400 mx-auto mb-4" />
           <h2 className="text-white font-semibold text-lg mb-2">Import complete!</h2>
           <p className="text-gray-400 text-sm mb-6">
-            Your collection has been saved and is ready to explore.
+            {imported.copies.toLocaleString()} card copies across {imported.rows.toLocaleString()} inventory entries saved.
           </p>
           <div className="flex gap-3 justify-center">
             <button

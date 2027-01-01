@@ -11,6 +11,7 @@ import {
 } from 'firebase/firestore'
 import { db } from '../lib/firestore'
 import { readAccountList, updateAccountList, writeAccountList } from '../lib/accountCache'
+import { inventoryKey, obsoleteInventoryIds } from '../lib/inventory'
 import { clearCollectionCache, readCollectionCache, removeLegacyCollectionCache, writeCollectionCache } from '../lib/collectionCache'
 import type { EnrichedCard } from '../types/scryfall'
 import type { PriceSnapshot } from '../types/deck'
@@ -75,21 +76,44 @@ export function useCollection(uid: string | null) {
   // Save enriched cards to Firestore in batches of 500 + write price snapshot
   const saveCollection = useCallback(
     async (enriched: EnrichedCard[]) => {
-      setCards(enriched)
+      if (!uid) throw new Error('Sign in before importing a collection.')
+      if (!enriched.length) throw new Error('Cannot replace the collection with an empty import.')
 
-      if (!uid) return
-
-      // Save cards in Firestore batches
+      // Validate the complete snapshot before changing Firestore. Old printing-only
+      // document IDs must be removed, otherwise a re-import doubles the inventory.
+      const existing = await getDocs(collection(db, 'users', uid, 'cards'))
+      const obsolete = obsoleteInventoryIds(existing.docs.map((d) => d.id), enriched)
       const BATCH_LIMIT = 490
+      const ids = enriched.map(inventoryKey)
+      if (new Set(ids).size !== ids.length || ids.some((id) => new TextEncoder().encode(id).length > 1500)) {
+        throw new Error('Invalid or duplicate inventory keys. No collection changes were saved.')
+      }
+      try {
+        await clearCollectionCache(uid)
+      } catch (cacheError) {
+        console.warn('Could not invalidate local collection cache.', cacheError)
+      }
+      // Write all replacement records before deleting old records. A failed
+      // multi-batch import can safely be retried with the same complete CSV.
       for (let i = 0; i < enriched.length; i += BATCH_LIMIT) {
         const batch = writeBatch(db)
         const slice = enriched.slice(i, i + BATCH_LIMIT)
         for (const card of slice) {
-          const ref = doc(db, 'users', uid, 'cards', card.scryfallId)
+          const ref = doc(db, 'users', uid, 'cards', inventoryKey(card))
           batch.set(ref, stripUndefined(card))
         }
         await batch.commit()
       }
+
+      for (let i = 0; i < obsolete.length; i += BATCH_LIMIT) {
+        const batch = writeBatch(db)
+        for (const id of obsolete.slice(i, i + BATCH_LIMIT)) {
+          batch.delete(doc(db, 'users', uid, 'cards', id))
+        }
+        await batch.commit()
+      }
+
+      setCards(enriched)
 
       // Write daily price snapshot
       const totalUsd = enriched.reduce((sum, c) => {
@@ -129,9 +153,11 @@ export function useCollection(uid: string | null) {
     removeLegacyCollectionCache()
     if (!uid) return
     const snap = await getDocs(collection(db, 'users', uid, 'cards'))
-    const batch = writeBatch(db)
-    snap.docs.forEach((d) => batch.delete(d.ref))
-    await batch.commit()
+    for (let i = 0; i < snap.docs.length; i += 490) {
+      const batch = writeBatch(db)
+      snap.docs.slice(i, i + 490).forEach((d) => batch.delete(d.ref))
+      await batch.commit()
+    }
     try {
       await clearCollectionCache(uid)
     } catch (cacheError) {

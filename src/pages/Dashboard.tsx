@@ -7,6 +7,7 @@ import {
 import { ArrowUpRight, Layers, Library, Sparkles, Upload, Wallet } from 'lucide-react'
 import { useAuthContext } from '../components/shared/AuthContext'
 import { useCollection, usePriceHistory } from '../hooks/useCollection'
+import { inventoryKey } from '../lib/inventory'
 import { CardGridSkeleton, Skeleton } from '../components/shared/LoadingSkeleton'
 import type { EnrichedCard } from '../types/scryfall'
 
@@ -205,9 +206,11 @@ export default function Dashboard() {
       </section>
 
       {/* Stat cards */}
-      <div className="grid grid-cols-2 gap-3 xl:grid-cols-4 sm:gap-4">
+      <div className="grid grid-cols-2 gap-3 xl:grid-cols-3 2xl:grid-cols-6 sm:gap-4">
         <StatCard label="Total cards" value={stats.totalCards.toLocaleString()} sub="Across all printings" icon={Layers} tone="bg-violet-400/10 text-violet-200" />
-        <StatCard label="Unique cards" value={cards.length.toLocaleString()} sub={`${stats.setCount} sets represented`} icon={Library} tone="bg-sky-400/10 text-sky-200" />
+        <StatCard label="Unique card names" value={new Set(cards.map((c) => c.name)).size.toLocaleString()} sub={`${stats.setCount} sets represented`} icon={Library} tone="bg-sky-400/10 text-sky-200" />
+        <StatCard label="Unique printings" value={new Set(cards.map((c) => c.scryfallId)).size.toLocaleString()} sub="Distinct versions" icon={Library} tone="bg-sky-400/10 text-sky-200" />
+        <StatCard label="Inventory entries" value={cards.length.toLocaleString()} sub="Separate binder and finish records" icon={Layers} tone="bg-violet-400/10 text-violet-200" />
         <StatCard label="Value · USD" value={`$${stats.totalUsd.toFixed(2)}`} sub="Based on current prices" icon={Wallet} tone="bg-emerald-400/10 text-emerald-200" />
         <StatCard label="Value · EUR" value={`€${stats.totalEur.toFixed(2)}`} sub="Based on current prices" icon={Wallet} tone="bg-amber-400/10 text-amber-200" />
       </div>
@@ -350,7 +353,7 @@ export default function Dashboard() {
           {stats.topCards.map((card) => {
             const price = cardPrice(card)
             return (
-              <div key={card.scryfallId} className="group text-center">
+              <div key={inventoryKey(card)} className="group text-center">
                 {card.imageUris?.normal ? (
                   <img
                     src={card.imageUris.normal}

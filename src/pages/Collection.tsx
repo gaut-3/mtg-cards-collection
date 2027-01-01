@@ -7,6 +7,7 @@ import { useDecks } from '../hooks/useDecks'
 import { CollectionGrid } from '../components/collection/CollectionGrid'
 import { CardGridSkeleton, Skeleton } from '../components/shared/LoadingSkeleton'
 import { deckCardMetadataKey, lookupDeckCardMetadata } from '../lib/scryfallClient'
+import { inventoryKey } from '../lib/inventory'
 import type { EnrichedCard, ScryfallCard } from '../types/scryfall'
 import type { SavedDeckCard } from '../types/savedDeck'
 
@@ -286,7 +287,7 @@ export default function Collection() {
 
     const entries: GridEntry[] = [
       ...filtered.map((card) => ({
-        key: `collection:${card.scryfallId}`,
+        key: `collection:${inventoryKey(card)}`,
         source: 'collection' as const,
         card,
       })),
@@ -441,9 +442,9 @@ export default function Collection() {
             <p className="mb-2 text-[10px] font-semibold uppercase tracking-[.2em] text-violet-200/70">Your library</p>
             <h1 className="text-3xl font-semibold tracking-tight text-white sm:text-4xl">Collection</h1>
             <p className="mt-2 text-sm text-slate-400">
-              <span className="font-medium text-slate-200">{filtered.length}</span> owned
+              <span className="font-medium text-slate-200">{filtered.reduce((sum, card) => sum + card.quantity, 0)}</span> owned copies · {filtered.length} inventory entries
               <span className="mx-2 text-slate-600">/</span>
-              <span className="font-medium text-amber-200">{deckCardCount}</span> deck cards
+              <span className="font-medium text-amber-200">{deckCardCount}</span> deck entries
               <span className="mx-2 text-slate-600">/</span>
               <span className="font-medium text-emerald-300">${totalUsd.toFixed(2)}</span> owned value
             </p>

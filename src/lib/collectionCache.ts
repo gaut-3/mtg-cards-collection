@@ -1,7 +1,8 @@
 import type { EnrichedCard } from '../types/scryfall'
+import { inventoryKey } from './inventory'
 
 const DB_NAME = 'mtg-hub-cache'
-const DB_VERSION = 1
+const DB_VERSION = 2
 const CARDS_STORE = 'collectionCards'
 const META_STORE = 'collectionMeta'
 
@@ -26,6 +27,9 @@ function openCacheDb(): Promise<IDBDatabase> {
     const request = indexedDB.open(DB_NAME, DB_VERSION)
     request.onupgradeneeded = () => {
       const database = request.result
+      // v1 cached one row per printing and could not preserve inventory lots.
+      if (database.objectStoreNames.contains(CARDS_STORE)) database.deleteObjectStore(CARDS_STORE)
+      if (database.objectStoreNames.contains(META_STORE)) database.deleteObjectStore(META_STORE)
       if (!database.objectStoreNames.contains(CARDS_STORE)) {
         const store = database.createObjectStore(CARDS_STORE, { keyPath: 'key' })
         store.createIndex('uid', 'uid', { unique: false })
@@ -88,7 +92,7 @@ export async function writeCollectionCache(uid: string, cards: EnrichedCard[]): 
     recordsRequest.onsuccess = () => {
       for (const key of recordsRequest.result) cardStore.delete(key)
       for (const card of cards) {
-        cardStore.put({ key: `${uid}:${card.scryfallId}`, uid, card } satisfies CachedCardRecord)
+        cardStore.put({ key: `${uid}:${inventoryKey(card)}`, uid, card } satisfies CachedCardRecord)
       }
       transaction.objectStore(META_STORE).put({ uid, savedAt: Date.now(), count: cards.length })
     }

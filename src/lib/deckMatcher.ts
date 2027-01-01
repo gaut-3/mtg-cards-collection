@@ -1,6 +1,6 @@
 import type { DeckLine, DeckDiffResult, DeckDiffMissingEntry, DeckDiffOwnedEntry } from '../types/deck'
 import type { EnrichedCard } from '../types/scryfall'
-import { lookupCardsByName, fetchAllPrintings } from './scryfallClient'
+import { lookupCardsByName, fetchAllPrintings } from './scryfallClient.ts'
 
 const DELAY_MS = 150
 
@@ -82,7 +82,9 @@ export async function buildDeckDiff(
 ): Promise<DeckDiffResult> {
   const collectionByName = new Map<string, EnrichedCard>()
   for (const card of collection) {
-    collectionByName.set(card.name.toLowerCase(), card)
+    const key = card.name.toLowerCase()
+    const existing = collectionByName.get(key)
+    collectionByName.set(key, existing ? { ...existing, quantity: existing.quantity + card.quantity } : { ...card })
   }
 
   const allNames = deckLines.map((l) => l.name)
